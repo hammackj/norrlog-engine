@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 /// What `/api/hello` names itself, so a client can tell this daemon from
 /// anything else that happens to hold the port.
-pub const IDENTITY: &str = "eqlparserd";
+pub const IDENTITY: &str = "norrlogd";
 
 /// Bumped when a type here changes incompatibly. A client refuses a daemon
 /// whose number differs from its own and says which side to update.
@@ -70,7 +70,7 @@ pub struct Hello {
     #[serde(default)]
     pub zone: Option<String>,
     /// The game-specific parts this game has (`sky`, `lockouts`, `motes`),
-    /// from [`eqlparser_core::profile`]; an app hides the rest. `None` from a
+    /// from [`norrlog_core::profile`]; an app hides the rest. `None` from a
     /// daemon older than the field, which an app reads as all of them, as
     /// every log was read as Legends then.
     #[serde(default)]
@@ -160,7 +160,7 @@ pub struct BagSource {
 pub struct BagItem {
     /// The ungraded name, as the client wrote it.
     pub name: String,
-    /// The key names are matched on: see `eqlparser_core::drops::match_key`.
+    /// The key names are matched on: see `norrlog_core::drops::match_key`.
     pub key: String,
     /// Which grades are held: `0` for the plain item, `n` for `+n`.
     pub grades: Vec<u32>,
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&p).unwrap()["type"], "pickup");
         assert_eq!(serde_json::to_value(Event::BagsChanged).unwrap()["type"], "bags_changed");
         // A hello from before `clock_offset` existed still reads.
-        let old = r#"{"identity":"eqlparserd","version":"0.1.0","api_version":1,"pid":1,"port":1,
+        let old = r#"{"identity":"norrlogd","version":"0.1.0","api_version":1,"pid":1,"port":1,
             "started_at":0,"game":"g","log":"l","character":"","server":"","game_dir":null,
             "screenshots_dir":null,"clients":0,"idle_exit_secs":null}"#;
         assert_eq!(serde_json::from_str::<Hello>(old).unwrap().clock_offset, None);
@@ -286,7 +286,7 @@ pub struct DaemonLogLine {
 // ---- Dashboard --------------------------------------------------------------
 
 /// `GET /api/lockouts`: the weekly and daily grid, and the void currency.
-pub use eqlparser_core::lockout::{LockoutCell, LockoutReport, VoidCurrency, VoidGrant, VoidTask};
+pub use norrlog_core::lockout::{LockoutCell, LockoutReport, VoidCurrency, VoidGrant, VoidTask};
 
 /// `GET /api/session?scope=session|zone`: every fight since the session
 /// began (or in this zone), merged into one.
@@ -478,14 +478,14 @@ pub struct MobRow {
 // snapshot. Moved here from the daemon's engine so the GPUI parser reads the
 // detail through the same structs the daemon writes it with.
 
-pub use eqlparser_core::encounter::{
+pub use norrlog_core::encounter::{
     AbilityStats, ActorStats, DeathRecord, Encounter, LootRecord, MobBreakdown, Outcome, ResistTally, TimelineEffect,
     TimelineEvent, TimelineMark,
 };
 
 /// `GET /api/procs`: how often each proc fired, per minute of combat.
-pub use eqlparser_core::procs::{ProcKind, ProcReport, ProcRow};
-pub use eqlparser_core::task::{Achievement, DialogueLine, StepCompletion, TaskDef, TaskRecord, TaskReport, TaskStepDef};
+pub use norrlog_core::procs::{ProcKind, ProcReport, ProcRow};
+pub use norrlog_core::task::{Achievement, DialogueLine, StepCompletion, TaskDef, TaskRecord, TaskReport, TaskStepDef};
 
 // ---------------------------------------------------------------------------
 // Two parts of the snapshot (`/ws`, `GET /api/snapshot`) that the Character
@@ -544,9 +544,9 @@ pub struct Totals {
 // The report is moved here from the daemon's engine; its parts, and the
 // other two replies, are core's own types.
 
-pub use eqlparser_core::aa::{AaAbility, AaRank, AaReport};
-pub use eqlparser_core::classlevel::{ClassLevel, ClassLevelReport, LevelSource};
-pub use eqlparser_core::experience::{AaPurchase, ExpSource, LevelRecord, ZoneShare};
+pub use norrlog_core::aa::{AaAbility, AaRank, AaReport};
+pub use norrlog_core::classlevel::{ClassLevel, ClassLevelReport, LevelSource};
+pub use norrlog_core::experience::{AaPurchase, ExpSource, LevelRecord, ZoneShare};
 
 /// Level-progression analysis.
 ///
@@ -812,7 +812,7 @@ pub struct WikiItem {
 }
 
 /// The 16 classes, in the order the spell file lists their levels.
-pub use eqlparser_core::class::{CLASS_CANNOT_CAST, Class};
+pub use norrlog_core::class::{CLASS_CANNOT_CAST, Class};
 
 // ---------------------------------------------------------------------------
 // `GET /api/spell?name=…`: a spell's hover card. Read leniently: eqdb's reply
@@ -1075,7 +1075,7 @@ pub struct EncounterSummary {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TickSeries {
     /// Whether these describe one continuous fight; see
-    /// [`eqlparser_core::encounter::Encounter::ticks_retained`].
+    /// [`norrlog_core::encounter::Encounter::ticks_retained`].
     pub retained: bool,
     /// Your own damage.
     pub you: Vec<u32>,
@@ -1115,7 +1115,7 @@ pub struct GroupedAbility {
     pub crits: u64,
     pub max: u64,
     pub average: f64,
-    /// Times it was cast, which is not `hits`; see [`AbilityStats::casts`](eqlparser_core::encounter::AbilityStats::casts).
+    /// Times it was cast, which is not `hits`; see [`AbilityStats::casts`](norrlog_core::encounter::AbilityStats::casts).
     /// Zero for anything swung rather than cast.
     pub casts: u64,
     /// Share of its own group, so bars read within the group.
@@ -1134,9 +1134,9 @@ pub struct GroupedAbility {
 // supplies where a component drops. Forage: `GET /api/forage`, moved here
 // from the daemon's record.
 
-pub use eqlparser_core::drops::{DropReport, DropSighting, ItemDrops};
-pub use eqlparser_core::game::Game;
-pub use eqlparser_core::tradeskill::{
+pub use norrlog_core::drops::{DropReport, DropSighting, ItemDrops};
+pub use norrlog_core::game::Game;
+pub use norrlog_core::tradeskill::{
     ComponentUse, CostBasis, CostComponent, CraftRecord, ItemPrice, LearnedRecipe, RecipeCost, RecipeSpend, SkillCost,
     SkillProgress, SkillSegment, TradeskillReport, VendorPrice,
 };
@@ -1174,7 +1174,7 @@ pub struct ForagedItem {
 // account of the same quests merged in under `site`. `GET /api/item-brief`
 // answers the icons and links a row needs.
 
-pub use eqlparser_core::skyquest::{BossKills, GiverLine, IslandProgress, SkyItemProgress, SkyQuestProgress, SkyReport};
+pub use norrlog_core::skyquest::{BossKills, GiverLine, IslandProgress, SkyItemProgress, SkyQuestProgress, SkyReport};
 
 /// The `/api/sky` reply: the report, and the site beside it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1271,13 +1271,13 @@ pub struct ItemBrief {
 }
 
 // Tells: `GET /api/tells`, core's report.
-pub use eqlparser_core::tells::{Conversation, TellMessage, TellReport};
+pub use norrlog_core::tells::{Conversation, TellMessage, TellReport};
 
 // ---------------------------------------------------------------------------
 // Alerts: `GET /api/alerts`, `POST /api/alerts`, `POST /api/alerts/delete`
 // and the feed, `GET /api/lines?since=N`. Fires ride on the snapshot.
 
-pub use eqlparser_core::alert::{AlertFire, AlertRule, SignalKind, Sound, Trigger};
+pub use norrlog_core::alert::{AlertFire, AlertRule, SignalKind, Sound, Trigger};
 
 /// `GET /api/alerts`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

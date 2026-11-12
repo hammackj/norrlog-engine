@@ -103,7 +103,7 @@ pub fn is_tradeskill(skill: &str) -> bool {
 
 /// Recipes whose tradeskill cannot be inferred from the log are supplied by
 /// the recipe book instead — see [`crate::recipe`], and
-/// `crates/eqlparser-core/assets/recipes.json` for the data itself. A mapping
+/// `crates/norrlog-core/assets/recipes.json` for the data itself. A mapping
 /// can also be declared at runtime with
 /// [`TradeskillTracker::set_item_skill`].
 pub use crate::recipe::RecipeBook;

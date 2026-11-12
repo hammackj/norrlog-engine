@@ -1,12 +1,12 @@
 //! Encounter report: runs the full pipeline over a log and prints the biggest
 //! fights with their damage breakdowns.
 //!
-//! Usage: `eqlreport <logfile> [game-dir]`
+//! Usage: `norrlog-report <logfile> [game-dir]`
 
-use eqlparser_core::class::ClassDetector;
-use eqlparser_core::encounter::{Encounter, EncounterTracker};
-use eqlparser_core::spell::{SpellDb, SpellResolver};
-use eqlparser_core::{Event, Parser, SpellbookChangeKind};
+use norrlog_core::class::ClassDetector;
+use norrlog_core::encounter::{Encounter, EncounterTracker};
+use norrlog_core::spell::{SpellDb, SpellResolver};
+use norrlog_core::{Event, Parser, SpellbookChangeKind};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::time::Instant;
@@ -15,7 +15,7 @@ fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let path = args
         .next()
-        .ok_or_else(|| anyhow::anyhow!("usage: eqlreport <logfile> [game-dir]"))?;
+        .ok_or_else(|| anyhow::anyhow!("usage: norrlog-report <logfile> [game-dir]"))?;
     let game_dir = args.next();
 
     let player = Parser::player_from_filename(&path).unwrap_or_else(|| "You".into());

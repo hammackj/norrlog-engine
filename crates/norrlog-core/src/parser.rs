@@ -952,7 +952,7 @@ static COMPILED: LazyLock<Compiled> = LazyLock::new(|| {
         // rule table as it stands it is rebuilt over and over, and parsing
         // the 4.7M-line Legends test log took 22.7 s. At 8 MiB it takes 7.7 s
         // for 7 MiB more peak memory; 16 MiB buys only another 0.4 s.
-        // Measured 2026-11-12 with eqlcoverage.
+        // Measured 2026-11-12 with norrlog-coverage.
         set: regex::RegexSetBuilder::new(&pats)
             .dfa_size_limit(8 << 20)
             .build()

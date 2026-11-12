@@ -2242,7 +2242,7 @@ mod tests {
             f.join("^")
         };
         for extra in [false, true] {
-            let path = std::env::temp_dir().join(format!("eqlparser-spells-{}-{extra}.txt", std::process::id()));
+            let path = std::env::temp_dir().join(format!("norrlog-spells-{}-{extra}.txt", std::process::id()));
             std::fs::write(&path, row(extra) + "\n").unwrap();
             let spells = SpellDb::load_spells(&path).unwrap();
             std::fs::remove_file(&path).ok();
@@ -2263,7 +2263,7 @@ mod tests {
         f[1] = "Beguile".into();
         f[145] = "4".into();
         f[165] = "1|22|1|0|100|51$2|85|6908|400|100|0".into();
-        let path = std::env::temp_dir().join(format!("eqlparser-spells-live-{}.txt", std::process::id()));
+        let path = std::env::temp_dir().join(format!("norrlog-spells-live-{}.txt", std::process::id()));
         std::fs::write(&path, f.join("^") + "\n").unwrap();
         let spells = SpellDb::load_spells(&path).unwrap();
         std::fs::remove_file(&path).ok();

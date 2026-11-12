@@ -5,11 +5,11 @@
 //! line shapes. The unmatched histogram is the working tool for growing the
 //! rule table: it shows what to teach the parser next, in priority order.
 //!
-//! Usage: `eqlcoverage <logfile> [top-n]`
+//! Usage: `norrlog-coverage <logfile> [top-n]`
 
-use eqlparser_core::class::ClassDetector;
-use eqlparser_core::spell::{SpellDb, SpellResolver};
-use eqlparser_core::{Event, Parser};
+use norrlog_core::class::ClassDetector;
+use norrlog_core::spell::{SpellDb, SpellResolver};
+use norrlog_core::{Event, Parser};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -19,7 +19,7 @@ fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let path = args
         .next()
-        .ok_or_else(|| anyhow::anyhow!("usage: eqlcoverage <logfile> [top-n] [game-dir]"))?;
+        .ok_or_else(|| anyhow::anyhow!("usage: norrlog-coverage <logfile> [top-n] [game-dir]"))?;
     let top_n: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(40);
     let game_dir = args.next();
 
@@ -76,7 +76,7 @@ fn main() -> anyhow::Result<()> {
                 observe_spell(&mut classes, resolver.db(), entry.timestamp, spell);
             }
             Event::SpellbookChange { spell, change } => {
-                if !matches!(change, eqlparser_core::SpellbookChangeKind::Forgotten) {
+                if !matches!(change, norrlog_core::SpellbookChangeKind::Forgotten) {
                     resolver.note_known_spell(spell);
                     observe_spell(&mut classes, resolver.db(), entry.timestamp, spell);
                 }

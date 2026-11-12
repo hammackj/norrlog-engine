@@ -9,8 +9,8 @@
 //! collected them, and until now they were read by a second program opening
 //! the same file again.
 //!
-//! [`eqlparser_core::collect`] already has all six, written as [`Observer`]s
-//! for [`Feed`](eqlparser_core::feed::Feed). This module is the adapter that
+//! [`norrlog_core::collect`] already has all six, written as [`Observer`]s
+//! for [`Feed`](norrlog_core::feed::Feed). This module is the adapter that
 //! lets the engine drive them: the engine is not a feed — it owns its own
 //! parser and encounter tracker and cannot be one — but it holds every field
 //! a [`Context`] needs, so it can build one and dispatch.
@@ -32,13 +32,13 @@
 //! live collectors keep their pending state and go on accumulating. Reading
 //! the record does not disturb it.
 
-use eqlparser_core::collect::{
+use norrlog_core::collect::{
     ConsiderCollector, FactionCause, FactionCollector, ForageCollector, MarkerCollector, MarkerKind,
     PlayerCollector, SkillCollector, SpotCollector,
 };
-use eqlparser_core::feed::{Context, Observer};
-use eqlparser_core::game::Game;
-use eqlparser_core::LogEntry;
+use norrlog_core::feed::{Context, Observer};
+use norrlog_core::game::Game;
+use norrlog_core::LogEntry;
 use serde::Serialize;
 
 /// The game tag these rows carry to the site.
@@ -140,7 +140,7 @@ impl Record {
     }
 
     /// A fight closed.
-    pub fn on_encounter_end(&mut self, enc: &eqlparser_core::encounter::Encounter, cx: &Context<'_>) {
+    pub fn on_encounter_end(&mut self, enc: &norrlog_core::encounter::Encounter, cx: &Context<'_>) {
         for o in self.observers() {
             o.on_encounter_end(enc, cx);
         }
@@ -473,7 +473,7 @@ pub struct ConsiderReport {
     pub considers: Vec<ConsiderRow>,
 }
 
-pub use eqlparser_api::{ForageReport, ForageZoneRow, ForagedItem};
+pub use norrlog_api::{ForageReport, ForageZoneRow, ForagedItem};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ConsiderRow {
@@ -596,8 +596,8 @@ pub struct SkillRow {
 #[cfg(test)]
 mod tests {
     use crate::engine::Engine;
-    use eqlparser_core::game::Game;
-    use eqlparser_core::spell::SpellDb;
+    use norrlog_core::game::Game;
+    use norrlog_core::spell::SpellDb;
 
     /// Enough of a log to move every collector at once: a zone, a `/who` that
     /// names both the roster and the zone's shortname, a consider, a

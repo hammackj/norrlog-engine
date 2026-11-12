@@ -1,5 +1,5 @@
 [package]
-name = "eqlparser-api"
+name = "norrlog-api"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,4 +9,4 @@ description = "The daemon's wire types, shared by the daemon and every client"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-eqlparser-core = { path = "../eqlparser-core" }
+norrlog-core = { path = "../norrlog-core" }

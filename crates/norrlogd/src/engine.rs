@@ -5,29 +5,29 @@
 //! touches a parser or tracker directly; it reads a cheap clone of the latest
 //! snapshot. That keeps request handling lock-free apart from a brief read.
 
-use eqlparser_core::aa::{AaCatalog, AaReport};
-use eqlparser_core::alert::{AlertBook, AlertFire, AlertRule, Signal};
-use eqlparser_core::bestiary::{Bestiary, BestiaryReport, CreatureKind, HealthSample, Swing};
-use eqlparser_core::class::{ClassDetector, ClassScore};
-use eqlparser_core::drops::{DropReport, DropTracker};
-use eqlparser_core::encounter::{Encounter, EncounterTracker};
-use eqlparser_core::experience::{ExpTracker, LevelRecord};
-use eqlparser_core::feed::Context;
-use eqlparser_core::game::Game;
-use eqlparser_core::lockout::{BuildRecord, LockoutReport, LockoutTracker};
-use eqlparser_core::npc::{NpcReport, NpcTracker};
-use eqlparser_core::procs::{ProcRegistry, ProcReport, ProcTracker};
-use eqlparser_core::skyquest::{SkyQuestDef, SkyReport, SkyTracker};
-use eqlparser_core::spell::{BuffMark, SpellDb, SpellResolver};
-use eqlparser_core::task::{TaskDef, TaskReport, TaskTracker};
-use eqlparser_core::tells::{TellReport, TellTracker};
-use eqlparser_core::tradeskill::{TradeskillReport, TradeskillTracker};
-use eqlparser_core::{Event, LogEntry, Parser, SpellbookChangeKind};
+use norrlog_core::aa::{AaCatalog, AaReport};
+use norrlog_core::alert::{AlertBook, AlertFire, AlertRule, Signal};
+use norrlog_core::bestiary::{Bestiary, BestiaryReport, CreatureKind, HealthSample, Swing};
+use norrlog_core::class::{ClassDetector, ClassScore};
+use norrlog_core::drops::{DropReport, DropTracker};
+use norrlog_core::encounter::{Encounter, EncounterTracker};
+use norrlog_core::experience::{ExpTracker, LevelRecord};
+use norrlog_core::feed::Context;
+use norrlog_core::game::Game;
+use norrlog_core::lockout::{BuildRecord, LockoutReport, LockoutTracker};
+use norrlog_core::npc::{NpcReport, NpcTracker};
+use norrlog_core::procs::{ProcRegistry, ProcReport, ProcTracker};
+use norrlog_core::skyquest::{SkyQuestDef, SkyReport, SkyTracker};
+use norrlog_core::spell::{BuffMark, SpellDb, SpellResolver};
+use norrlog_core::task::{TaskDef, TaskReport, TaskTracker};
+use norrlog_core::tells::{TellReport, TellTracker};
+use norrlog_core::tradeskill::{TradeskillReport, TradeskillTracker};
+use norrlog_core::{Event, LogEntry, Parser, SpellbookChangeKind};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::path::Path;
 
-pub use eqlparser_api::{AbilityGroup, EncounterSummary, GroupedAbility, MeterRow, TickSeries};
+pub use norrlog_api::{AbilityGroup, EncounterSummary, GroupedAbility, MeterRow, TickSeries};
 
 /// One of your deaths, with its context.
 #[derive(Debug, Clone, Serialize)]
@@ -39,7 +39,7 @@ pub struct DeathReportRow {
     pub encounter_id: u64,
     pub encounter_title: String,
     pub damage_in_window: u64,
-    pub blows: Vec<eqlparser_core::encounter::IncomingHit>,
+    pub blows: Vec<norrlog_core::encounter::IncomingHit>,
 }
 
 /// Everything the deaths view shows.
@@ -103,7 +103,7 @@ pub struct BuffInfo {
     pub beneficial: bool,
 }
 
-pub use eqlparser_api::{ClassInfo, ExperienceReport, LootDetail, LootSource, LootTally, Totals};
+pub use norrlog_api::{ClassInfo, ExperienceReport, LootDetail, LootSource, LootTally, Totals};
 
 /// An item seen on a corpse and deliberately not taken.
 ///
@@ -231,7 +231,7 @@ pub struct Snapshot {
     /// habits, and it would be wrong in exactly the cases the doc comment on
     /// [`Zone::parse`] spends forty lines on.
     ///
-    /// [`Zone::parse`]: eqlparser_core::zone::Zone::parse
+    /// [`Zone::parse`]: norrlog_core::zone::Zone::parse
     #[serde(default)]
     pub zone_place: Option<String>,
     pub classes: Vec<ClassInfo>,
@@ -358,24 +358,24 @@ pub struct ItemEntry {
     pub item: String,
     /// Which game the *observations* are from. Curated recipes carry their own
     /// game tag, since a book entry may describe a game this log is not.
-    pub game: eqlparser_core::game::Game,
+    pub game: norrlog_core::game::Game,
     /// The tradeskill that makes it, when known.
     pub skill: Option<String>,
     /// Curated: recipes that produce it.
-    pub made_by: Vec<eqlparser_core::recipe::Recipe>,
+    pub made_by: Vec<norrlog_core::recipe::Recipe>,
     /// Curated: products it is a component of.
     pub used_in: Vec<String>,
     /// Curated: a tool a combine hands back rather than consumes.
     pub tool: bool,
     /// Observed: creatures it was looted from.
-    pub dropped_by: Vec<eqlparser_core::drops::DropSighting>,
+    pub dropped_by: Vec<norrlog_core::drops::DropSighting>,
     /// Observed: the last unit price a merchant charged, in copper.
     pub merchant_copper: Option<u64>,
     /// Observed: how many were bought.
     pub bought: u64,
     /// Observed: who sold it and where — the counterpart to `dropped_by`, and
     /// the other way an item enters the world.
-    pub sold_by: Vec<eqlparser_core::tradeskill::VendorPrice>,
+    pub sold_by: Vec<norrlog_core::tradeskill::VendorPrice>,
     /// Observed: combines attempted at it, and how many succeeded.
     pub combines: u64,
     pub combine_successes: u64,
@@ -387,8 +387,8 @@ pub struct ItemEntry {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ItemDatabase {
     /// The game the observations describe. `unknown` when the install could
-    /// not be identified — see [`eqlparser_core::game`].
-    pub game: eqlparser_core::game::Game,
+    /// not be identified — see [`norrlog_core::game`].
+    pub game: norrlog_core::game::Game,
     /// Whose log the observations came from.
     pub character: String,
     pub items: Vec<ItemEntry>,
@@ -411,7 +411,7 @@ pub struct Engine {
     resolver: SpellResolver,
     classes: ClassDetector,
     /// Per-class levels, which the single reported level cannot express.
-    class_levels: eqlparser_core::classlevel::ClassLevelTracker,
+    class_levels: norrlog_core::classlevel::ClassLevelTracker,
     /// Classes held at once in this game (`profile::class_slots`).
     class_slots: u8,
     exp: ExpTracker,
@@ -443,7 +443,7 @@ pub struct Engine {
     aa_description_open: bool,
     trades: TradeskillTracker,
     /// Where items were seen coming from, tagged with the game they were seen
-    /// in — see [`eqlparser_core::game`] for why that tag is not optional.
+    /// in — see [`norrlog_core::game`] for why that tag is not optional.
     drops: DropTracker,
     /// Creature profiles, keyed by zone, mode and difficulty.
     bestiary: Bestiary,
@@ -486,7 +486,7 @@ pub struct Engine {
     /// timeout — a real Innoruuk kill dropped an item 22 seconds after the
     /// fight closed, and it was silently discarded. Encounters still keep their
     /// own copy for per-fight display; this list is the authoritative tally.
-    all_loot: Vec<eqlparser_core::encounter::LootRecord>,
+    all_loot: Vec<norrlog_core::encounter::LootRecord>,
     /// Where you were, over time: the place name, from the moment you arrived.
     ///
     /// Loot carries no zone of its own, and the fight it belongs to is not a
@@ -500,7 +500,7 @@ pub struct Engine {
     zone_log: Vec<(i64, String)>,
     /// Typed events for `/api/events`, drained after each batch. Only live
     /// lines add to it: see [`Engine::emit`].
-    events: VecDeque<eqlparser_api::Event>,
+    events: VecDeque<norrlog_api::Event>,
     /// Items seen on a corpse and left there.
     ///
     /// The counterpart to `all_loot`, and in EverQuest not a small one. The
@@ -550,7 +550,7 @@ pub struct Engine {
     ///
     /// Distinct from [`Engine::zone_log`], which holds the *parsed* place
     /// name. The record's collectors were written against a
-    /// [`Feed`](eqlparser_core::feed::Feed), which passes the raw string
+    /// [`Feed`](norrlog_core::feed::Feed), which passes the raw string
     /// through, and a marker filed under "Befallen" by one reader and
     /// "befallen" by another is two markers. Keeping the raw string is
     /// cheaper than teaching six collectors which spelling this one is.
@@ -566,7 +566,7 @@ pub struct Engine {
     line_seq: u64,
 }
 
-pub use eqlparser_api::LogLine;
+pub use norrlog_api::LogLine;
 
 /// How many recent lines are kept for the alerts view.
 ///
@@ -597,10 +597,10 @@ impl Engine {
             parser: Parser::new(&player),
             tracker: EncounterTracker::new(&player),
             resolver: SpellResolver::new(spell_db, 1),
-            classes: ClassDetector::with_slots(eqlparser_core::profile::profile(game).class_slots.into()),
-            class_slots: eqlparser_core::profile::profile(game).class_slots,
-            class_levels: eqlparser_core::classlevel::ClassLevelTracker::for_profile(
-                &eqlparser_core::profile::profile(game),
+            classes: ClassDetector::with_slots(norrlog_core::profile::profile(game).class_slots.into()),
+            class_slots: norrlog_core::profile::profile(game).class_slots,
+            class_levels: norrlog_core::classlevel::ClassLevelTracker::for_profile(
+                &norrlog_core::profile::profile(game),
             ),
             exp: ExpTracker::new(),
             procs: ProcTracker::new(),
@@ -664,11 +664,11 @@ impl Engine {
         };
         match SpellDb::load(&dir.join("spells_us.txt"), &dir.join("spells_us_str.txt")) {
             Ok(db) => {
-                eprintln!("[eqlparserd] spell database loaded: {} spells", db.len());
+                eprintln!("[norrlogd] spell database loaded: {} spells", db.len());
                 db
             }
             Err(e) => {
-                eprintln!("[eqlparserd] no spell database ({e}); buff timers disabled");
+                eprintln!("[norrlogd] no spell database ({e}); buff timers disabled");
                 SpellDb::empty()
             }
         }
@@ -720,7 +720,7 @@ impl Engine {
 
     /// The current zone as a place name; see `Snapshot::zone_place`.
     pub fn zone_place(&self) -> Option<String> {
-        self.tracker.current_zone().map(|z| eqlparser_core::zone::Zone::parse(z).name).filter(|z| !z.is_empty())
+        self.tracker.current_zone().map(|z| norrlog_core::zone::Zone::parse(z).name).filter(|z| !z.is_empty())
     }
 
     /// Current time in the log's clock domain.
@@ -766,7 +766,7 @@ impl Engine {
 
     /// The spell file this binary loaded, for callers that need to place a
     /// name without going through the resolver's cast history.
-    pub fn spell_db(&self) -> &eqlparser_core::spell::SpellDb {
+    pub fn spell_db(&self) -> &norrlog_core::spell::SpellDb {
         self.resolver.db()
     }
 
@@ -824,7 +824,7 @@ impl Engine {
         recent_lines.push_back(LogLine {
             seq: *line_seq,
             at: entry.timestamp,
-            text: eqlparser_core::alert::strip_timestamp(&entry.raw).to_string(),
+            text: norrlog_core::alert::strip_timestamp(&entry.raw).to_string(),
         });
         while recent_lines.len() > RECENT_LINES {
             recent_lines.pop_front();
@@ -991,7 +991,7 @@ impl Engine {
                     self.last_charm_attempt = Some((target, spell.clone()));
                 }
                 // Drinking an experience potion is logged as casting it.
-                if eqlparser_core::experience::is_aa_potion(spell) {
+                if norrlog_core::experience::is_aa_potion(spell) {
                     self.exp.on_aa_potion(entry.timestamp);
                 }
             }
@@ -1170,7 +1170,7 @@ impl Engine {
                 // looks the same either way — a groupmate caught in your own
                 // area effect would otherwise be filed as something you are
                 // killing, with a health estimate built out of it.
-                if let eqlparser_core::event::Actor::Named(npc) = target {
+                if let norrlog_core::event::Actor::Named(npc) = target {
                     if !self.is_a_player(npc) {
                         self.bestiary.on_damage_to(entry.timestamp, npc, *amount);
                     // A damage line names both the spell and who it hit, so a
@@ -1186,7 +1186,7 @@ impl Engine {
                     }
                 }
                 if target.is_you() {
-                    if let eqlparser_core::event::Actor::Named(npc) = source {
+                    if let norrlog_core::event::Actor::Named(npc) = source {
                         self.bestiary
                             .on_swing(entry.timestamp, npc, Swing::Hit(*amount));
                     }
@@ -1202,14 +1202,14 @@ impl Engine {
             }
             Event::Miss { source, target, .. } => {
                 if target.is_you() {
-                    if let eqlparser_core::event::Actor::Named(npc) = source {
+                    if let norrlog_core::event::Actor::Named(npc) = source {
                         self.bestiary.on_swing(entry.timestamp, npc, Swing::Missed);
                     }
                 }
             }
             Event::Avoided { source, target, .. } => {
                 if target.is_you() {
-                    if let eqlparser_core::event::Actor::Named(npc) = source {
+                    if let norrlog_core::event::Actor::Named(npc) = source {
                         self.bestiary.on_swing(entry.timestamp, npc, Swing::Avoided);
                     }
                 }
@@ -1258,7 +1258,7 @@ impl Engine {
                 // of the opposite: a name absent from this set is unproven,
                 // not proven to be a creature.
                 if kind.eq_ignore_ascii_case("player") {
-                    if let eqlparser_core::event::Actor::Named(n) = name {
+                    if let norrlog_core::event::Actor::Named(n) = name {
                         self.players.insert(n.to_lowercase());
                     }
                 }
@@ -1285,7 +1285,7 @@ impl Engine {
                     self.players.insert(name.to_lowercase());
                 }
                 if name.eq_ignore_ascii_case(&self.player) {
-                    let trio = eqlparser_core::class::parse_class_list(classes);
+                    let trio = norrlog_core::class::parse_class_list(classes);
                     if !trio.is_empty() {
                         self.class_levels.on_who(entry.timestamp, *level, &trio);
                         // The game naming your own loadout beats any inference
@@ -1325,7 +1325,7 @@ impl Engine {
             // creature as one you did, and nothing at all about your
             // inventory, so it reaches the drop tables and stops there.
             Event::LootLeft { item, source, .. } => {
-                if let Some(eqlparser_core::event::Actor::Named(npc)) = source {
+                if let Some(norrlog_core::event::Actor::Named(npc)) = source {
                     if !npc.eq_ignore_ascii_case(&self.player) && !self.is_a_player(npc) {
                         self.drops.on_left_behind(
                             entry.timestamp,
@@ -1357,7 +1357,7 @@ impl Engine {
                 // A named corpse that is not your own is a creature, and what
                 // came off it is a drop. Your own corpse is items going back
                 // where they came from, which says nothing about any creature.
-                if let Some(eqlparser_core::event::Actor::Named(npc)) = source {
+                if let Some(norrlog_core::event::Actor::Named(npc)) = source {
                     if !npc.eq_ignore_ascii_case(&self.player) && !self.is_a_player(npc) {
                         self.drops.on_drop(
                             entry.timestamp,
@@ -1369,8 +1369,8 @@ impl Engine {
                     }
                 }
                 let (fate, destination, sold) =
-                    eqlparser_core::encounter::LootFate::split(disposition);
-                let record = eqlparser_core::encounter::LootRecord {
+                    norrlog_core::encounter::LootFate::split(disposition);
+                let record = norrlog_core::encounter::LootRecord {
                     timestamp: entry.timestamp,
                     item: item.clone(),
                     quantity: *quantity,
@@ -1382,20 +1382,20 @@ impl Engine {
                 if let Some(c) = record.sold_for_copper {
                     self.coin_from_sales += c;
                 }
-                let pickup = eqlparser_api::Pickup {
+                let pickup = norrlog_api::Pickup {
                     item: record.item.trim().to_string(),
                     at: record.timestamp,
                     count: record.quantity,
                     source: record.source.clone(),
                     held: matches!(
                         record.fate,
-                        eqlparser_core::encounter::LootFate::Kept
-                            | eqlparser_core::encounter::LootFate::Stored
+                        norrlog_core::encounter::LootFate::Kept
+                            | norrlog_core::encounter::LootFate::Stored
                     ),
                     zone: self.zone_at(record.timestamp),
                 };
                 self.all_loot.push(record);
-                self.emit(eqlparser_api::Event::Pickup(pickup));
+                self.emit(norrlog_api::Event::Pickup(pickup));
             }
             Event::AbilityPointsGained { points, unspent } => {
                 self.exp
@@ -1415,7 +1415,7 @@ impl Engine {
                     self.resolver.clear_on_death();
                     // What actually kills you is worth knowing per creature,
                     // and it is the one statistic a death line states outright.
-                    if let Some(eqlparser_core::event::Actor::Named(k)) = killer {
+                    if let Some(norrlog_core::event::Actor::Named(k)) = killer {
                         self.bestiary.on_your_death(entry.timestamp, k);
                     }
                 }
@@ -1497,8 +1497,8 @@ impl Engine {
                 self.feed_zone = Some(zone.clone());
                 // Where you are, remembered with its arrival time, so a pickup
                 // can be placed later without a fight having been open.
-                let place = eqlparser_core::zone::Zone::parse(zone).name;
-                self.emit(eqlparser_api::Event::ZoneChanged {
+                let place = norrlog_core::zone::Zone::parse(zone).name;
+                self.emit(norrlog_api::Event::ZoneChanged {
                     zone: (!place.is_empty()).then(|| place.clone()),
                     raw: zone.clone(),
                 });
@@ -1556,7 +1556,7 @@ impl Engine {
                         .db()
                         .split_landing_on_other(body)
                         .filter(|(_, ids)| self.charm_among(entry.timestamp, ids))
-                        .map(|(target, _)| eqlparser_core::event::Actor::parse(target));
+                        .map(|(target, _)| norrlog_core::event::Actor::parse(target));
                     if let Some(target) = charmed {
                         self.tracker.set_charmed(entry.timestamp, &target, true);
                     }
@@ -1627,7 +1627,7 @@ impl Engine {
             if let Some(rec) = self.all_loot.last().cloned() {
                 if let Some(last) = self.encounters.last_mut() {
                     let within_grace =
-                        rec.timestamp - last.end <= eqlparser_core::encounter::LOOT_GRACE_SECONDS;
+                        rec.timestamp - last.end <= norrlog_core::encounter::LOOT_GRACE_SECONDS;
                     let already = last
                         .loot
                         .iter()
@@ -1648,7 +1648,7 @@ impl Engine {
             if self.tracker.current().is_none() {
                 if let Some(last) = self.encounters.last_mut() {
                     if entry.timestamp - last.end
-                        <= eqlparser_core::encounter::LOOT_GRACE_SECONDS
+                        <= norrlog_core::encounter::LOOT_GRACE_SECONDS
                     {
                         last.coin_copper += coin.as_copper();
                     }
@@ -1772,7 +1772,7 @@ impl Engine {
         };
         let Ok(map) = serde_json::from_str::<std::collections::BTreeMap<String, BuffMark>>(&text)
         else {
-            eprintln!("[eqlparserd] buff-marks.json is unreadable; ignoring it");
+            eprintln!("[norrlogd] buff-marks.json is unreadable; ignoring it");
             return;
         };
         for (name, mark) in map {
@@ -1795,11 +1795,11 @@ impl Engine {
         // The whole line after the timestamp, not a suffix of it. A player
         // typing the phrase into say or a tell ends a line with it too, and
         // ending on it is the only thing a suffix test can tell you.
-        if eqlparser_core::alert::strip_timestamp(&entry.raw).trim() != Self::TOOK_A_SHOT {
+        if norrlog_core::alert::strip_timestamp(&entry.raw).trim() != Self::TOOK_A_SHOT {
             return;
         }
         if let Some(off) = self.clock_offset {
-            self.emit(eqlparser_api::Event::ScreenshotTaken {
+            self.emit(norrlog_api::Event::ScreenshotTaken {
                 log_ts: entry.timestamp,
                 local_ts: entry.timestamp - off,
             });
@@ -1817,7 +1817,7 @@ impl Engine {
     /// to a client that has just connected would be noise, not news. The
     /// clock offset is set by the first live line and never by a backlog one,
     /// so it is the test.
-    fn emit(&mut self, e: eqlparser_api::Event) {
+    fn emit(&mut self, e: norrlog_api::Event) {
         if self.clock_offset.is_none() {
             return;
         }
@@ -1828,7 +1828,7 @@ impl Engine {
     }
 
     /// Take every event queued since this was last called.
-    pub fn take_events(&mut self) -> Vec<eqlparser_api::Event> {
+    pub fn take_events(&mut self) -> Vec<norrlog_api::Event> {
         self.events.drain(..).collect()
     }
 
@@ -1859,11 +1859,11 @@ impl Engine {
     ///
     /// One entry per item, carrying the most recent sighting.
     pub fn recent_pickups(&self, since: i64) -> Vec<RecentPickup> {
-        use eqlparser_core::encounter::LootFate;
+        use norrlog_core::encounter::LootFate;
         use std::collections::HashMap;
         let mut map: HashMap<String, RecentPickup> = HashMap::new();
         for l in self.all_loot.iter().filter(|l| l.timestamp >= since) {
-            if eqlparser_core::drops::split_grade(&l.item).1.is_some() {
+            if norrlog_core::drops::split_grade(&l.item).1.is_some() {
                 continue;
             }
             let key = crate::itemdb::match_key(&l.item);
@@ -2028,7 +2028,7 @@ impl Engine {
     /// of thousands of observations, and `summarise` runs it once per row: a
     /// 300-fight page cost two seconds, a build-filtered query forty-five,
     /// all of it under the engine lock that the live tail also wants.
-    fn current_loadout(&self, at: i64) -> Vec<eqlparser_core::class::Class> {
+    fn current_loadout(&self, at: i64) -> Vec<norrlog_core::class::Class> {
         let mut trio = self
             .classes
             .declared_trio(at, 24 * 3600)
@@ -2046,7 +2046,7 @@ impl Engine {
     }
 
     /// Apply levels the player entered, from the history database.
-    pub fn set_stated_level(&mut self, class: eqlparser_core::class::Class, level: u32, at: i64) {
+    pub fn set_stated_level(&mut self, class: norrlog_core::class::Class, level: u32, at: i64) {
         self.class_levels.set_stated(class, level, at);
     }
 
@@ -2075,7 +2075,7 @@ impl Engine {
         self.class_levels.cap()
     }
 
-    pub fn class_level_report(&self) -> eqlparser_core::classlevel::ClassLevelReport {
+    pub fn class_level_report(&self) -> norrlog_core::classlevel::ClassLevelReport {
         self.class_levels.report(
             &self.current_loadout(self.now()),
             &self.classes.classes_ever_declared(),
@@ -2084,7 +2084,7 @@ impl Engine {
 
     /// Every class with evidence in the last day, ranked, including the ones
     /// the trio selection rejected.
-    pub fn class_ranking(&self) -> Vec<eqlparser_core::class::ClassScore> {
+    pub fn class_ranking(&self) -> Vec<norrlog_core::class::ClassScore> {
         let now = self.now();
         self.classes.ranked_in_window(now - 24 * 3600, now)
     }
@@ -2193,7 +2193,7 @@ impl Engine {
     fn encounter_containing(&self, ts: i64) -> Option<&Encounter> {
         self.encounters
             .iter()
-            .find(|e| ts >= e.start && ts <= e.end + eqlparser_core::encounter::LOOT_GRACE_SECONDS)
+            .find(|e| ts >= e.start && ts <= e.end + norrlog_core::encounter::LOOT_GRACE_SECONDS)
     }
 
     /// Where you were at a given moment, as a place name.
@@ -2225,7 +2225,7 @@ impl Engine {
     /// you. A spell that is known and is not a charm leaves the charm alone.
     fn fading_effect_ends_a_charm(&self, spell: &str) -> bool {
         let db = self.resolver.db();
-        let base = eqlparser_core::spell::base_spell_name(spell);
+        let base = norrlog_core::spell::base_spell_name(spell);
         let candidates = db.candidates_for_name(base);
         if candidates.is_empty() {
             return true;
@@ -2239,7 +2239,7 @@ impl Engine {
     /// Whether a spell name, with or without its rank, is a charm.
     fn spell_is_charm(&self, spell: &str) -> bool {
         let db = self.resolver.db();
-        db.candidates_for_name(eqlparser_core::spell::base_spell_name(spell))
+        db.candidates_for_name(norrlog_core::spell::base_spell_name(spell))
             .iter()
             .filter_map(|id| db.get(*id))
             .any(|sp| sp.is_charm)
@@ -2255,7 +2255,7 @@ impl Engine {
     /// that it is the game's own verdict rather than an inference.
     fn spell_restricts_to(&self, spell: &str) -> Option<CreatureKind> {
         let db = self.resolver.db();
-        let ids = db.candidates_for_name(eqlparser_core::spell::base_spell_name(spell));
+        let ids = db.candidates_for_name(norrlog_core::spell::base_spell_name(spell));
         let mut kinds = ids
             .iter()
             .filter_map(|id| db.get(*id))
@@ -2604,7 +2604,7 @@ impl Engine {
         match serde_json::from_str::<Vec<SkyQuestDef>>(&text) {
             Ok(defs) => self.sky.set_definitions(defs),
             Err(_) => {
-                eprintln!("[eqlparserd] sky-quests.json is unreadable; using the built-in table")
+                eprintln!("[norrlogd] sky-quests.json is unreadable; using the built-in table")
             }
         }
     }
@@ -2652,12 +2652,12 @@ impl Engine {
             Ok(text) => match serde_json::from_str(&text) {
                 Ok(d) => d,
                 Err(_) => {
-                    eprintln!("[eqlparserd] tasks.json is unreadable; using defaults");
+                    eprintln!("[norrlogd] tasks.json is unreadable; using defaults");
                     Vec::new()
                 }
             },
             // No file yet: ship the known task so a fresh install is useful.
-            Err(_) => eqlparser_core::task::seed_definitions(),
+            Err(_) => norrlog_core::task::seed_definitions(),
         };
         for d in defs {
             self.tasks.define(d);
@@ -2723,7 +2723,7 @@ impl Engine {
     /// parts kept apart from the curated ones, so a reader can always tell a
     /// recipe someone typed in from a drop this character actually saw.
     pub fn item_database(&self) -> ItemDatabase {
-        let book = eqlparser_core::recipe::RecipeBook::embedded();
+        let book = norrlog_core::recipe::RecipeBook::embedded();
         let trades = self.trades.report();
         let drops = self.drops.report();
 
@@ -2842,7 +2842,7 @@ impl Engine {
         }
         // The character's own classes, so a proc one of them can cast is set
         // aside instead of being counted as something that fired by itself.
-        let loadout: Vec<(eqlparser_core::class::Class, u32)> = self
+        let loadout: Vec<(norrlog_core::class::Class, u32)> = self
             .classes
             .classes_ever_declared()
             .into_iter()
@@ -3011,7 +3011,7 @@ impl Engine {
     /// mean. It is not the game's underlying loot table, and a corpse left
     /// unlooted still counts as a kill, so a rate reads low rather than wrong.
     pub fn loot_detail(&self, item: &str) -> Option<LootDetail> {
-        use eqlparser_core::encounter::LootFate;
+        use norrlog_core::encounter::LootFate;
         use std::collections::HashMap;
 
         let wanted = item.to_lowercase();
@@ -3041,7 +3041,7 @@ impl Engine {
             for d in &enc.deaths {
                 if !d.victim.eq_ignore_ascii_case(&self.player) {
                     *deaths
-                        .entry(eqlparser_core::drops::canonical_npc(&d.victim).to_lowercase())
+                        .entry(norrlog_core::drops::canonical_npc(&d.victim).to_lowercase())
                         .or_default() += 1;
                 }
             }
@@ -3059,7 +3059,7 @@ impl Engine {
         for l in &left {
             if let Some(src) = &l.source {
                 let e = left_behind
-                    .entry(eqlparser_core::drops::canonical_npc(src).to_lowercase())
+                    .entry(norrlog_core::drops::canonical_npc(src).to_lowercase())
                     .or_insert_with(|| (src.clone(), 0, Vec::new()));
                 e.1 += 1;
                 if let Some(z) = self.encounter_containing(l.timestamp).and_then(|e| e.zone.clone()) {
@@ -3100,7 +3100,7 @@ impl Engine {
                 // stripped, or a creature both looted and left on would meet
                 // itself as two rows.
                 let e = by_mob
-                    .entry(eqlparser_core::drops::canonical_npc(src).to_lowercase())
+                    .entry(norrlog_core::drops::canonical_npc(src).to_lowercase())
                     .or_insert_with(|| LootSource {
                         mob: src.clone(),
                         drops: 0,
@@ -3163,7 +3163,7 @@ impl Engine {
                 // not in the loot log — the loot log only ever records what
                 // you actually took.
                 s.left = left_behind
-                    .get(eqlparser_core::drops::canonical_npc(&key))
+                    .get(norrlog_core::drops::canonical_npc(&key))
                     .map(|(_, n, _)| *n)
                     .unwrap_or(0);
                 s.rate = (s.kills > 0).then(|| (s.drops + s.left) as f64 / s.kills as f64);
@@ -3253,7 +3253,7 @@ impl Engine {
                 t.count += l.quantity;
                 t.last_seen = t.last_seen.max(l.timestamp);
                 t.sold_total_copper += l.sold_for_copper.unwrap_or(0);
-                use eqlparser_core::encounter::LootFate;
+                use norrlog_core::encounter::LootFate;
                 match l.fate {
                     LootFate::Kept => t.kept += l.quantity,
                     LootFate::Sold => t.sold += l.quantity,
@@ -3473,7 +3473,7 @@ impl Engine {
             difficulty: enc
                 .zone
                 .as_deref()
-                .map(eqlparser_core::lockout::difficulty_of)
+                .map(norrlog_core::lockout::difficulty_of)
                 .unwrap_or(0),
             meter: if with_meter {
                 self.meter_for(enc)
@@ -3529,7 +3529,7 @@ impl Engine {
             // nobody hitting anything draws those ten seconds rather than
             // stopping at the last swing and looking shorter than it was.
             .max(if enc.ticks_retained { enc.duration() as usize } else { 0 })
-            .min(eqlparser_core::encounter::TICKS_MAX_SECONDS);
+            .min(norrlog_core::encounter::TICKS_MAX_SECONDS);
         if !enc.ticks_retained || seconds == 0 {
             return TickSeries::default();
         }
@@ -3585,7 +3585,7 @@ impl Engine {
                 continue;
             }
             groups
-                .entry(eqlparser_core::encounter::ability_group(
+                .entry(norrlog_core::encounter::ability_group(
                     &a.kind,
                     a.self_inflicted,
                 ))
@@ -3654,7 +3654,7 @@ impl Engine {
             })
             .collect();
 
-        let to_info = |b: eqlparser_core::ActiveBuff| BuffInfo {
+        let to_info = |b: norrlog_core::ActiveBuff| BuffInfo {
             spell_id: b.spell_id,
             remaining: b.remaining(now),
             total: b.expires.map(|e| e - b.started),
@@ -3747,7 +3747,7 @@ impl Engine {
             zone_place: self
                 .tracker
                 .current_zone()
-                .map(|z| eqlparser_core::zone::Zone::parse(z).name),
+                .map(|z| norrlog_core::zone::Zone::parse(z).name),
             classes,
             current: self.tracker.current().map(|e| self.summarise(e, true)),
             recent,
@@ -3804,8 +3804,8 @@ mod tests {
     /// An engine whose spell file says Spirit of the Puma grants Puma Maw,
     /// which is the whole basis on which a proc is told from a cast.
     fn proc_engine() -> Engine {
-        use eqlparser_core::class::{CLASS_CANNOT_CAST, CLASS_COUNT};
-        use eqlparser_core::spell::Spell;
+        use norrlog_core::class::{CLASS_CANNOT_CAST, CLASS_COUNT};
+        use norrlog_core::spell::Spell;
         let mut proc = Spell {
             id: 6908,
             name: "Puma Maw".into(),
@@ -3829,7 +3829,7 @@ mod tests {
         let mut buff = proc.clone();
         buff.id = 6906;
         buff.name = "Spirit of the Puma".into();
-        buff.procs = vec![eqlparser_core::spell::ProcGrant {
+        buff.procs = vec![norrlog_core::spell::ProcGrant {
             spell: 6908,
             on_melee: true,
         }];
@@ -3845,20 +3845,20 @@ mod tests {
     ///
     /// The fixtures above prove the axis and the sides; only a real fight
     /// shows whether the thing is *readable* — and the two cases look nothing
-    /// alike, which is why `EQL_PICK` exists. Solo, "you + pet + group" is
+    /// alike, which is why `NORRLOG_PICK` exists. Solo, "you + pet + group" is
     /// you, and the first version drew that line exactly underneath your own
     /// where it could not be seen. Grouped, four lines have to stay apart.
     ///
-    ///     EQL_SLICE=/path/to/slice.log cargo test -p eqlparserd \
+    ///     NORRLOG_SLICE=/path/to/slice.log cargo test -p norrlogd \
     ///         dump_a_real_fight -- --ignored --nocapture
     ///
-    /// `EQL_PICK=group` picks the fight with the most damage from somebody
+    /// `NORRLOG_PICK=group` picks the fight with the most damage from somebody
     /// else instead of the one where you did the most.
     #[test]
     #[ignore]
     fn dump_a_real_fight() {
-        let path = std::env::var("EQL_SLICE")
-            .expect("EQL_SLICE=/path/to/slice.log — a slice of a real log to read");
+        let path = std::env::var("NORRLOG_SLICE")
+            .expect("NORRLOG_SLICE=/path/to/slice.log — a slice of a real log to read");
         let text = std::fs::read_to_string(&path).expect("the slice");
         let mut e = engine();
         for l in text.lines() {
@@ -3869,7 +3869,7 @@ mod tests {
             .iter()
             .chain(e.tracker.current())
             .max_by_key(|x| {
-                if std::env::var("EQL_PICK").as_deref() == Ok("group") {
+                if std::env::var("NORRLOG_PICK").as_deref() == Ok("group") {
                     x.actors
                         .iter()
                         .filter(|(k, st)| {
@@ -4246,8 +4246,8 @@ mod tests {
     /// phrase — the exact ambiguity the real data contains — plus a pair of
     /// body-restricted spells for the bestiary.
     fn charm_db() -> SpellDb {
-        use eqlparser_core::class::{CLASS_CANNOT_CAST, CLASS_COUNT};
-        use eqlparser_core::spell::Spell;
+        use norrlog_core::class::{CLASS_CANNOT_CAST, CLASS_COUNT};
+        use norrlog_core::spell::Spell;
         let mk = |id: u32, name: &str, is_charm: bool| Spell {
             id,
             name: name.into(),
@@ -4294,8 +4294,8 @@ mod tests {
     /// instant, XII a 36 s dot. Casting VI once drew a 36 s bar named after
     /// a rank never cast, and which one depended on HashMap order.
     fn harm_touch_db() -> SpellDb {
-        use eqlparser_core::class::{CLASS_CANNOT_CAST, CLASS_COUNT};
-        use eqlparser_core::spell::Spell;
+        use norrlog_core::class::{CLASS_CANNOT_CAST, CLASS_COUNT};
+        use norrlog_core::spell::Spell;
         let mk = |id: u32, name: &str, formula: u32, cap: u32| Spell {
             id,
             name: name.into(),
@@ -5262,7 +5262,7 @@ mod tests {
             e.push_line(l);
         }
         let got = e.take_events();
-        use eqlparser_api::Event;
+        use norrlog_api::Event;
         assert!(
             matches!(&got[0], Event::ZoneChanged { zone: Some(z), .. } if z == "East Commonlands"),
             "{got:?}"
@@ -5417,7 +5417,7 @@ mod tests {
         );
     }
 
-    /// The list a client reads (`eqlparser_api::EncounterBrief`) is a subset
+    /// The list a client reads (`norrlog_api::EncounterBrief`) is a subset
     /// of what the daemon sends; this is what keeps it one.
     #[test]
     fn an_encounter_summary_reads_as_the_api_list_row() {
@@ -5434,7 +5434,7 @@ mod tests {
         );
         let enc = e.encounters().first().expect("a fight");
         let wire = serde_json::to_value(e.summarise(enc, false)).unwrap();
-        let brief: eqlparser_api::EncounterBrief = serde_json::from_value(wire).expect("decodes as the API type");
+        let brief: norrlog_api::EncounterBrief = serde_json::from_value(wire).expect("decodes as the API type");
         assert_eq!(brief.title, "a rat");
         assert_eq!(brief.your_damage, 22);
         assert_eq!(brief.kills, 1);
@@ -5579,10 +5579,10 @@ mod tests {
             id: id.to_string(),
             name: id.to_string(),
             enabled: true,
-            trigger: eqlparser_core::alert::Trigger::Contains {
+            trigger: norrlog_core::alert::Trigger::Contains {
                 text: text.to_string(),
             },
-            sound: eqlparser_core::alert::Sound::Chime,
+            sound: norrlog_core::alert::Sound::Chime,
             speak: false,
             say: None,
             cooldown: 0,
@@ -5620,8 +5620,8 @@ mod tests {
     fn charm_break_raises_its_signal() {
         let mut e = engine();
         e.set_alert_rules(vec![AlertRule {
-            trigger: eqlparser_core::alert::Trigger::Signal {
-                kind: eqlparser_core::alert::SignalKind::CharmResisted,
+            trigger: norrlog_core::alert::Trigger::Signal {
+                kind: norrlog_core::alert::SignalKind::CharmResisted,
                 name: None,
             },
             ..contains_rule("charm", "unused")
@@ -5665,7 +5665,7 @@ mod tests {
 #[cfg(test)]
 mod screenshot_notice_tests {
     use super::*;
-    use eqlparser_core::spell::SpellDb;
+    use norrlog_core::spell::SpellDb;
 
     fn engine() -> Engine {
         let mut e = Engine::new("Tharn".to_string(), SpellDb::empty());
@@ -5678,7 +5678,7 @@ mod screenshot_notice_tests {
     fn shots(e: &mut Engine) -> usize {
         e.take_events()
             .iter()
-            .filter(|ev| matches!(ev, eqlparser_api::Event::ScreenshotTaken { .. }))
+            .filter(|ev| matches!(ev, norrlog_api::Event::ScreenshotTaken { .. }))
             .count()
     }
 

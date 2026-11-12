@@ -1,6 +1,6 @@
 //! Subscribing to a parsed log.
 //!
-//! Two programs read the same logs for different reasons. `eqlparserd` wants
+//! Two programs read the same logs for different reasons. `norrlogd` wants
 //! a live picture — encounters, alerts, what is happening now. eqldb wants a
 //! record — what has been seen, ever, so a site can be built from it. Until
 //! now that was one dispatch inside the daemon and a handful of Python

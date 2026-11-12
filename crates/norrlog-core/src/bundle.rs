@@ -1059,7 +1059,7 @@ pub struct CoinReward {
 /// A quest walkthrough: how to start it, what it wants, what it gives.
 ///
 /// This is the one type eqldb has to declare for itself rather than borrowing
-/// from the parser. The parser's `QuestRecord` lives in `eqlparserd`, which is
+/// from the parser. The parser's `QuestRecord` lives in `norrlogd`, which is
 /// a binary with no library target, so there is nothing to depend on. Field
 /// names match so the JSON deserialises straight across, and every field is
 /// `#[serde(default)]` so a parser that grows a new one does not break an
@@ -2052,7 +2052,7 @@ pub struct ItemId {
     /// loot filter has found one on a corpse. Evidence about those grades and
     /// nothing about the ones between them.
     ///
-    /// The two claims are not equally strong, and the record `eqlparserd`
+    /// The two claims are not equally strong, and the record `norrlogd`
     /// accumulates keeps them apart — `grades_held` there means held, and
     /// `grades_seen` means seen. They arrive here as one list because the
     /// question this side asks is which grades the item has, which both

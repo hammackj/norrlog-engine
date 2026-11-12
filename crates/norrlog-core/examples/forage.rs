@@ -1,8 +1,8 @@
 //! What forage yields, per zone, out of one log.
 //!
-//!     cargo run -p eqlparser-core --example forage -- <log>
-use eqlparser_core::feed::{Feed, Observer};
-use eqlparser_core::{game::Game, ForageCollector};
+//!     cargo run -p norrlog-core --example forage -- <log>
+use norrlog_core::feed::{Feed, Observer};
+use norrlog_core::{game::Game, ForageCollector};
 
 fn main() -> anyhow::Result<()> {
     let path = std::env::args().nth(1).expect("a log path");
