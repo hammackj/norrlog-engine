@@ -68,3 +68,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo package --workspace --locked
+      # Each crate carries the MIT notice itself, the same as the root's.
+      - name: License in every package
+        run: |
+          for c in norrlog-core norrlog-api norrlog-engine; do
+            cmp LICENSE crates/$c/LICENSE
+            cargo package --list --locked -p $c | grep -qx LICENSE
+          done
