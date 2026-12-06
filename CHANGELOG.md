@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **One session rule.** `sessions()`, `session_start()`, the session's
+  motes and `session_coin()` now move together: a logon line starts a
+  session, and before the first logon so do the first line and any
+  silence over 30 minutes. Idling after a logon no longer counts as a
+  new session (it used to bump the count and clear the motes without
+  moving the start). `session_coin()` reads every corpse-coin line in
+  the session, not just coin that landed inside a closed fight.
 - **Checkpoints leave out tells and raw lines.** A serialised `Engine`
   no longer holds private conversations or the recent raw lines, which
   were one more copy of them beside the log. After `adopt`, call

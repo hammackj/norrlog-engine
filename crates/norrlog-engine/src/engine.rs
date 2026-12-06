@@ -965,8 +965,21 @@ impl Engine {
     /// Called from both boundaries — the logon line the client states, and the
     /// long silence inferred when no logon has been seen — so the count and the
     /// played total cannot disagree about what a session is.
+    /// Start a session at `at`: the one place a session boundary is made,
+    /// so the start, the count and the session's tallies always move
+    /// together.
+    ///
+    /// The policy: a logon line starts a session, however soon after the
+    /// last one (a two-minute relog is a new session). Until the log has
+    /// shown a logon it may have begun mid-session, so the first line and
+    /// any silence longer than [`SESSION_GAP_SECONDS`] start one instead.
+    /// After a logon, silence is idling, not a boundary. Time played is
+    /// counted apart from all this; see [`Engine::played_seconds`].
     fn begin_session(&mut self, at: i64) {
         self.session_start = at;
+        self.sessions += 1;
+        // The panel is "this session", not "since the daemon started".
+        self.session_motes.clear();
     }
 
     /// Seconds of play.
@@ -984,7 +997,8 @@ impl Engine {
         self.played_seconds
     }
 
-    /// Sittings the log covers: one, plus a break for every long silence.
+    /// Sessions the log covers, by the rule in [`Engine::begin_session`]:
+    /// one per logon, and before the first logon one per long silence.
     pub fn sessions(&self) -> u32 {
         self.sessions.max(1)
     }
@@ -1185,27 +1199,23 @@ impl Engine {
         // the `LoggedOn` arm below. Until one has been seen the log may have
         // begun mid-session, so fall back to inferring a boundary from a long
         // silence.
-        if !self.seen_logon {
+        // A logon line starts its own session in the `LoggedOn` arm; one
+        // that is also the first line, or follows a silence, must not start
+        // two.
+        if !self.seen_logon && !matches!(entry.event, Event::LoggedOn) {
             let long_gap = self.last_timestamp > 0
                 && entry.timestamp - self.last_timestamp > SESSION_GAP_SECONDS;
-            if long_gap || self.session_start == 0 {
+            if long_gap || self.sessions == 0 {
                 self.begin_session(entry.timestamp);
             }
         }
-        // Time played, and how many sittings it took. A gap longer than the
-        // threshold is the game being shut, so it is neither.
+        // Time played. A gap longer than the threshold is the game being
+        // shut (or left idle), so it is not.
         if self.last_timestamp > 0 {
             let gap = entry.timestamp - self.last_timestamp;
-            if gap > SESSION_GAP_SECONDS {
-                self.sessions += 1;
-                // A new sitting starts its own tally; the panel is "this
-                // session", not "since the daemon started".
-                self.session_motes.clear();
-            } else if gap > 0 {
+            if gap > 0 && gap <= SESSION_GAP_SECONDS {
                 self.played_seconds += gap;
             }
-        } else {
-            self.sessions = 1;
         }
         self.last_timestamp = entry.timestamp;
         // Keep the log/system clock relationship current while following live;
@@ -3841,13 +3851,15 @@ impl Engine {
         self.record.coin()
     }
 
-    /// Coin taken from corpses during the current session.
+    /// Coin taken from corpses during the current session, as each line
+    /// said it: during a fight, after one, or with none tracked at all.
     pub fn session_coin(&self) -> u64 {
-        self.encounters
-            .iter()
-            .filter(|e| e.start >= self.session_start)
-            .map(|e| e.coin_copper)
-            .sum()
+        self.record
+            .coin()
+            .by_kind_since(self.session_start)
+            .get(&norrlog_core::collect::CoinKind::Corpse)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Aggregate every looted item across the log, most recent first.
@@ -6593,6 +6605,81 @@ mod tests {
             &["[Tue Jul 28 16:00:00 2026] You slash a rat for 10 points of damage."],
         );
         assert_eq!(e.session_start(), opened + 7200, "the gap starts a session");
+    }
+
+    /// A quick relog is a boundary for everything at once: the start, the
+    /// count, and the session's motes. A first line that is itself a logon
+    /// starts one session, not two.
+    #[test]
+    fn a_relog_moves_start_count_and_motes_together() {
+        let mut e = engine();
+        feed(
+            &mut e,
+            &[
+                "[Tue Jul 28 14:00:00 2026] Welcome to EverQuest Legends!",
+                "[Tue Jul 28 14:00:10 2026] --You have looted a Minor Mote of Potential from a rat's corpse.--",
+            ],
+        );
+        assert_eq!(e.sessions(), 1);
+        assert_eq!(e.snapshot(0).session_motes_total, 1);
+        feed(
+            &mut e,
+            &["[Tue Jul 28 14:02:00 2026] Welcome to EverQuest Legends!"],
+        );
+        assert_eq!(e.sessions(), 2);
+        assert_eq!(
+            e.snapshot(0).session_motes_total,
+            0,
+            "a new session's tally"
+        );
+    }
+
+    /// After a logon, two idle hours change nothing: not the start, not the
+    /// count, not the motes. Only time played leaves them out.
+    #[test]
+    fn idling_after_a_logon_keeps_the_session_whole() {
+        let mut e = engine();
+        feed(
+            &mut e,
+            &[
+                "[Tue Jul 28 14:00:00 2026] Welcome to EverQuest Legends!",
+                "[Tue Jul 28 14:00:10 2026] --You have looted a Minor Mote of Potential from a rat's corpse.--",
+                "[Tue Jul 28 16:00:00 2026] You slash a rat for 10 points of damage.",
+            ],
+        );
+        assert_eq!(e.sessions(), 1);
+        assert_eq!(e.snapshot(0).session_motes_total, 1);
+        assert_eq!(e.played_seconds(), 10);
+    }
+
+    /// Corpse coin counts in the session whether a fight was open, had
+    /// closed, or was never tracked; coin from before the session does not.
+    #[test]
+    fn session_coin_counts_every_corpse_coin_line_in_the_session() {
+        let mut e = engine();
+        feed(
+            &mut e,
+            &[
+                "[Tue Jul 28 13:00:00 2026] Welcome to EverQuest Legends!",
+                "[Tue Jul 28 13:00:05 2026] You receive 9 platinum from the corpse.",
+                "[Tue Jul 28 14:00:00 2026] Welcome to EverQuest Legends!",
+                // No fight at all.
+                "[Tue Jul 28 14:00:05 2026] You receive 7 copper as your split.",
+                // While one is open.
+                "[Tue Jul 28 14:01:00 2026] You slash a rat for 10 points of damage.",
+                "[Tue Jul 28 14:01:01 2026] You receive 2 silver from the corpse.",
+            ],
+        );
+        assert_eq!(e.session_coin(), 27);
+        // And after it has closed.
+        feed(
+            &mut e,
+            &[
+                "[Tue Jul 28 14:01:02 2026] You have slain a rat!",
+                "[Tue Jul 28 14:01:20 2026] You receive 1 gold from the corpse.",
+            ],
+        );
+        assert_eq!(e.session_coin(), 127);
     }
 
     /// Once a logon has been seen, a quiet stretch must not invent a boundary
