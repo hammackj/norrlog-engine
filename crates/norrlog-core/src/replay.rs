@@ -14,7 +14,15 @@
 //! ```
 //!
 //! Each gives the time left, so the moment it runs out is the line's time
-//! plus that. The latest line about a task wins.
+//! plus that.
+//!
+//! Lines are taken in log time, not in the order they arrive: the newest
+//! line about a task decides when it is ready, and one in the same second
+//! as the last replaces it (the log writes them in order, so the later
+//! line is the newer word). An older line, which turns up when stamps step
+//! backwards or logs are read out of order, changes nothing, except that
+//! an older start line can fill in when a timer started if that was not
+//! known.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -59,13 +67,20 @@ impl ReplayTracker {
 
     /// A line stating `task`'s timer at `timestamp`, `remaining` seconds left.
     pub fn on_timer(&mut self, timestamp: i64, task: &str, remaining: i64, set: bool) {
-        let t = self
-            .timers
-            .entry(task.to_string())
-            .or_insert_with(|| ReplayTimer {
+        let t = match self.timers.entry(task.to_string()) {
+            std::collections::hash_map::Entry::Vacant(v) => v.insert(ReplayTimer {
                 task: task.to_string(),
+                seen_at: timestamp,
                 ..ReplayTimer::default()
-            });
+            }),
+            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+        };
+        if timestamp < t.seen_at {
+            if set && t.set_at.is_none() {
+                t.set_at = Some(timestamp);
+            }
+            return;
+        }
         if set {
             t.set_at = Some(timestamp);
         }
@@ -138,6 +153,31 @@ mod tests {
             .ready
             .iter()
             .all(|t| t.task != "Colossus"));
+    }
+
+    #[test]
+    fn an_older_line_cannot_move_a_newer_deadline() {
+        let mut t = ReplayTracker::new();
+        t.on_timer(5_000, "Final Fugue", 3_600, false);
+        // A stale restatement, then a stale start: the deadline holds, and
+        // the start fills in only when it began.
+        t.on_timer(4_000, "Final Fugue", 100, false);
+        t.on_timer(1_000, "Final Fugue", 6 * 3_600, true);
+        let r = t.report(5_000);
+        assert_eq!(r.running[0].ready_at, 8_600);
+        assert_eq!(r.running[0].set_at, Some(1_000));
+        assert_eq!(r.running[0].seen_at, 5_000);
+        // An older start does not replace a known one.
+        t.on_timer(900, "Final Fugue", 6 * 3_600, true);
+        assert_eq!(t.report(5_000).running[0].set_at, Some(1_000));
+    }
+
+    #[test]
+    fn in_the_same_second_the_later_line_wins() {
+        let mut t = ReplayTracker::new();
+        t.on_timer(5_000, "Colossus", 600, false);
+        t.on_timer(5_000, "Colossus", 300, false);
+        assert_eq!(t.report(5_000).running[0].ready_at, 5_300);
     }
 
     #[test]
