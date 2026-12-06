@@ -1,4 +1,7 @@
-//! The daemon's wire types, shared by the daemon and every client.
+//! The types the engine reports in: fight summaries, meters, experience,
+//! loot and the rest. They serialise to the JSON the Norrlog daemon serves,
+//! so they are also the daemon's wire types, shared by the daemon and every
+//! client.
 //!
 //! The daemon serialises these and clients deserialise them, so the two cannot
 //! drift: a field renamed here is renamed on both sides at once, and a client
@@ -13,6 +16,13 @@
 //! each tab is ported; the untyped ones keep working meanwhile.
 
 pub mod pidfile;
+
+/// A fingerprint of this crate's sources, for telling whether something
+/// saved from an earlier build was read by the same code.
+pub const SOURCE_HASH: u64 = match u64::from_str_radix(env!("NORRLOG_SOURCE_HASH"), 16) {
+    Ok(h) => h,
+    Err(_) => panic!("build.rs writes NORRLOG_SOURCE_HASH as hex"),
+};
 
 use serde::{Deserialize, Serialize};
 

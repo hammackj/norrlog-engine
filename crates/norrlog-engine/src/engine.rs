@@ -1881,8 +1881,17 @@ impl Engine {
         }
     }
 
+    /// Every fight that has ended, oldest first.
     pub fn encounters(&self) -> &[Encounter] {
         &self.encounters
+    }
+
+    /// The fight still going, if there is one. A fight ends on a kill, or on
+    /// a quiet spell that the next line (or [`tick`](Self::tick), while live)
+    /// notices, so at the end of a finished log the last fight is usually
+    /// still here.
+    pub fn current_encounter(&self) -> Option<&Encounter> {
+        self.tracker.current()
     }
 
     /// Declare how an effect should be classified, and persist it.
