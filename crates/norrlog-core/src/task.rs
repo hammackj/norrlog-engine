@@ -226,18 +226,26 @@ impl TaskTracker {
     }
 
     /// Seed a task's objectives. Applies to an already-assigned task too.
+    ///
+    /// Every completion is placed again against the new list, so reordering,
+    /// editing or removing objectives cannot move one onto a different
+    /// objective: one with a kill is matched by that kill; one known only
+    /// by position follows the objective it was on, by its description and
+    /// target, and is left unplaced if that objective is gone. The
+    /// completions themselves are kept either way.
     pub fn define(&mut self, def: TaskDef) {
         let key = def.name.to_lowercase();
         if let Some(t) = self.tasks.get_mut(&key) {
-            t.steps = def.steps.clone();
-            // Re-identify completions now that targets are known.
-            let steps = def.steps.clone();
+            let old = std::mem::replace(&mut t.steps, def.steps.clone());
             for c in t.completions.iter_mut() {
-                if c.step_index.is_none() {
-                    if let Some(killed) = &c.killed {
-                        c.step_index = match_step(&steps, killed);
-                    }
-                }
+                c.step_index = match &c.killed {
+                    Some(killed) => match_step(&def.steps, killed),
+                    None => c.step_index.and_then(|i| old.get(i)).and_then(|was| {
+                        def.steps.iter().position(|s| {
+                            s.description == was.description && s.kill_target == was.kill_target
+                        })
+                    }),
+                };
             }
         }
         self.defs.insert(key, def);
@@ -591,6 +599,38 @@ mod tests {
 
         let task = &t.report().tasks[0];
         assert_eq!(task.step_states(), vec![false, true]);
+    }
+
+    /// Reordering a task's steps keeps each completion on its own objective,
+    /// and removing one leaves its completion unplaced, not on another.
+    #[test]
+    fn redefining_steps_keeps_completions_on_their_objectives() {
+        let mut t = TaskTracker::new();
+        t.define(renouncing());
+        t.on_assigned(100, "Renouncing Your Faith");
+        t.on_kill(200, "Innoruuk, the Prince of Hate");
+        t.on_updated(201, "Renouncing Your Faith");
+        assert_eq!(t.report().tasks[0].step_states(), vec![false, true]);
+
+        let mut flipped = renouncing();
+        flipped.steps.reverse();
+        t.define(flipped.clone());
+        assert_eq!(t.report().tasks[0].step_states(), vec![true, false]);
+
+        // A completion known only by position follows its objective's text.
+        t.tasks.values_mut().next().unwrap().completions[0].killed = None;
+        let mut moved = flipped.clone();
+        moved.steps.reverse();
+        t.define(moved);
+        assert_eq!(t.report().tasks[0].step_states(), vec![false, true]);
+
+        // Its objective removed: unplaced, and still counted as a completion.
+        let mut gone = renouncing();
+        gone.steps.truncate(1);
+        t.define(gone);
+        let task = &t.report().tasks[0];
+        assert_eq!(task.step_states(), vec![false]);
+        assert_eq!(task.unidentified(), 1);
     }
 
     /// Definitions seeded after the fact must re-identify past completions.
