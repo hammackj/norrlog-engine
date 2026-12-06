@@ -62,7 +62,7 @@ pub struct Spell {
     /// Text shown when the effect expires.
     pub fades: Option<String>,
     /// Level at which each of the 16 classes may cast this spell, indexed by
-    /// [`Class::index`]. 255 means that class never can. Drives class
+    /// [`Class::index`](crate::class::Class::index). 255 means that class never can. Drives class
     /// inference; see [`crate::class`].
     pub class_levels: [u8; CLASS_COUNT],
     /// The reuse timer the spell shares with others, 0 for none: abilities

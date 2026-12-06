@@ -83,12 +83,10 @@ pub enum LevelSource {
     /// The level every class holds until it is played.
     ///
     /// An assumption, not an observation, and the only variant here that is.
-    /// So it does not take part in the highest-wins rule in [`record`]: the
+    /// So it does not take part in the highest-wins rule in `ClassLevelTracker::record`: the
     /// first thing the log actually says about a class replaces it, in either
     /// direction. Monotonicity is a property of levels, not of guesses about
     /// them, and applying it to this one made a new character unrepresentable.
-    ///
-    /// [`record`]: ClassLevelTracker::record
     Baseline,
     /// A level-up message attributed to this class as the only candidate.
     LevelUp,

@@ -279,7 +279,7 @@ impl FactionMoves {
 /// forward attributes 3,045.
 ///
 /// A streaming collector cannot look forward, so it holds the burst instead
-/// and counts entries until a death arrives or [`LOOKAHEAD`] have passed. The
+/// and counts entries until a death arrives or `LOOKAHEAD` have passed. The
 /// waiting is why [`Observer::finish`] matters here: a burst still pending
 /// when the log ends has to be settled rather than dropped on the floor.
 ///
@@ -1093,7 +1093,7 @@ pub struct Marker {
 /// Everything below the tag is the same and is read the same way. What
 /// differs is what the tag itself carries: `--EQLCartographer--` states the
 /// **role** and lets the line below settle the kind, and `-- EQLDB -- `
-/// states the **kind** and has no room for a role. See [`EQLDB_TAG`].
+/// states the **kind** and has no room for a role. See `EQLDB_TAG`.
 ///
 /// The second line is a payload rather than prose in both: `Hail, X` names an
 /// NPC, `OBJECT::X` a station, `QUEST_LOCATION:X` the objective a place
@@ -1670,7 +1670,7 @@ mod marker_tests {
 /// class is routinely your own charmed pet. Requiring your own killing blow
 /// silently discards those kills. So credit follows *participation* — did you
 /// damage it during the fight that is open right now — and that answer lives
-/// in [`EncounterTracker`].
+/// in [`EncounterTracker`](crate::encounter::EncounterTracker).
 ///
 /// The order matters and is the daemon's: the death is judged against the
 /// encounter as it stands *before* this entry is pushed into it. Pushing
@@ -1678,12 +1678,12 @@ mod marker_tests {
 ///
 /// # What each is for
 ///
-/// [`DropTracker`] holds both halves of a drop rate. `on_drop` is what came
+/// [`DropTracker`](crate::drops::DropTracker) holds both halves of a drop rate. `on_drop` is what came
 /// off a corpse and `on_kill` is the denominator — counted whether or not the
 /// corpse was looted, which is what makes a sighting count a floor rather
 /// than a rate.
 ///
-/// [`Bestiary`] holds what fighting a creature was like: what it hit you for,
+/// [`Bestiary`](crate::bestiary::Bestiary) holds what fighting a creature was like: what it hit you for,
 /// how often it missed, and a floor on its health from the damage it absorbed
 /// before dying. It is keyed on where you were, so a zone change ends every
 /// fight in the old zone — anything still accumulating there was left alive

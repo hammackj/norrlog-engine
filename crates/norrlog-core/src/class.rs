@@ -749,7 +749,7 @@ impl ClassDetector {
 
     /// Just the classes a declared loadout names, with no scoring.
     ///
-    /// [`trio_from_spell_set`](Self::trio_from_spell_set) tallies every piece
+    /// `trio_from_spell_set` tallies every piece
     /// of evidence ever recorded to attach scores and reasons for display, at a
     /// cost of a string clone per entry — tens of thousands of allocations on a
     /// long log. Callers that only need to know *which* classes are loaded, and

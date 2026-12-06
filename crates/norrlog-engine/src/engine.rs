@@ -121,7 +121,7 @@ pub struct LeftRecord {
     pub timestamp: i64,
     pub item: String,
     /// The corpse it was left on. Always named — the line has nowhere else to
-    /// put it — but kept optional to match [`LootRecord`].
+    /// put it — but kept optional to match [`LootRecord`](norrlog_core::encounter::LootRecord).
     pub source: Option<String>,
 }
 
@@ -1049,7 +1049,7 @@ impl Engine {
     /// Seconds of play.
     ///
     /// The sum of the gaps between consecutive lines that are shorter than
-    /// [`SESSION_GAP_SECONDS`]. Deliberately not derived from session starts:
+    /// `SESSION_GAP_SECONDS` (30 minutes). Deliberately not derived from session starts:
     /// `session_start` stops moving once a logon line has been seen — after
     /// that the client states its own boundaries — and a log whose logons are
     /// sparse would count every night the game was closed as time played. It
@@ -1061,8 +1061,9 @@ impl Engine {
         self.played_seconds
     }
 
-    /// Sessions the log covers, by the rule in [`Engine::begin_session`]:
-    /// one per logon, and before the first logon one per long silence.
+    /// Sessions the log covers: one per logon, and before the first logon,
+    /// one per silence of over 30 minutes. Idling after a logon is not a
+    /// new session.
     pub fn sessions(&self) -> u32 {
         self.sessions.max(1)
     }

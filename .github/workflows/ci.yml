@@ -45,6 +45,41 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  # The declared rust-version, building every target, so it stays true.
+  msrv:
+    name: MSRV (1.96)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked
+
+  # Known vulnerabilities in the locked dependencies (RustSec).
+  audit:
+    name: advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit --deny warnings
+
+  # Documentation builds with no broken, private or malformed links.
+  docs:
+    name: rustdoc
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links -D rustdoc::invalid_html_tags
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo doc --workspace --no-deps --locked
+
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -68,15 +103,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo package --workspace --locked
-      # Each crate carries the MIT notice itself, the same as the root's.
       - name: One build script
         run: |
           # Every crate fingerprints itself with the same build.rs.
           cmp crates/norrlog-core/build.rs crates/norrlog-api/build.rs
           cmp crates/norrlog-core/build.rs crates/norrlog-engine/build.rs
+      # Each crate carries the MIT notice itself, the same as the root's.
       - name: License in every package
         run: |
           for c in norrlog-core norrlog-api norrlog-engine; do
             cmp LICENSE crates/$c/LICENSE
             cargo package --list --locked -p $c | grep -qx LICENSE
+          done
+      - name: Nothing unintended in a package
+        run: |
+          # Only these may ship. A log, a checkpoint or a settings file
+          # beside the sources would fail here before it reached a registry.
+          for c in norrlog-core norrlog-api norrlog-engine; do
+            stray=$(cargo package --list --locked -p $c | grep -vE \
+              '^(src/.*\.rs|assets/.*\.(json|txt)|examples/[^/]+\.rs|tests/[^/]+\.rs|build\.rs|Cargo\.(toml|toml\.orig|lock)|\.cargo_vcs_info\.json|LICENSE|README\.md)$' || true)
+            if [ -n "$stray" ]; then echo "$c would ship:"; echo "$stray"; exit 1; fi
           done

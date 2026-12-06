@@ -3,6 +3,7 @@ name = "norrlog-api"
 description = "The report types norrlog-engine produces, which are also the Norrlog daemon's JSON"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true

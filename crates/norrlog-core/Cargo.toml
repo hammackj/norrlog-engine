@@ -3,6 +3,7 @@ name = "norrlog-core"
 description = "Parses EverQuest and EverQuest Legends log lines into typed events, and tracks fights, experience, loot and more"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true

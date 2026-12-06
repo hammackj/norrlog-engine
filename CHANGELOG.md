@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Rust 1.96 is the minimum** (`rust-version`), checked in CI with
+  every target. CI also runs `cargo audit` and a rustdoc build that fails
+  on broken, private or malformed links, and checks each package ships
+  only sources, assets and its manifest.
 - **Bounded input.** Log lines are cut at `lines::MAX_LINE` (64 KiB), the
   rest skipped without being buffered (`each_line_within` sets another
   limit). `bundle::read_identified` refuses a file over

@@ -1594,7 +1594,7 @@ pub struct Augment {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemStat {
     pub name: String,
-    /// Deserialised through [`whole_number`] rather than as a plain `i64`,
+    /// Deserialised through `whole_number` rather than as a plain `i64`,
     /// because the readers upstream do not all agree that a stat is an
     /// integer. A tooltip that says `AGI 6` has arrived as `6.0` often
     /// enough to stop two accepted readings reaching their item pages:
@@ -2088,7 +2088,7 @@ pub struct ItemId {
 
 /// A creature's position at the moment it died.
 ///
-/// Paired by the parser: a `/loc` reading within [`SPOT_WINDOW`] seconds of a
+/// Paired by the parser: a `/loc` reading within [`SPOT_WINDOW`](crate::collect::SPOT_WINDOW) seconds of a
 /// kill you made. Both halves are things the game printed, but the *pairing*
 /// is an inference — the reading is where the player was standing, not where
 /// the corpse is, and the player has usually walked to the corpse to loot it.

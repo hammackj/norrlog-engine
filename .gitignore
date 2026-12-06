@@ -1,1 +1,18 @@
 /target
+
+# Logs, checkpoints and settings from running the engine against a real
+# game. They hold character names and private tells; test logs that are
+# meant to be here live under testdata/ and are not matched by these.
+/eqlog_*.txt
+/*.log
+*.ckpt
+/settings/
+/*.settings.json
+
+# Local overrides and credentials.
+/.cargo/config.toml
+.env
+.env.*
+*.pem
+*.key
+credentials*.json

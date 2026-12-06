@@ -619,7 +619,7 @@ pub enum Event {
     /// A pet under your control announced its target.
     ///
     /// This is how a charmed creature identifies itself: EverQuest pets answer
-    /// orders with "Attacking <target> Master.", and only something you control
+    /// orders with `Attacking <target> Master.`, and only something you control
     /// calls you Master. For a charming class this is the primary evidence that
     /// a mob has switched to your side.
     ///
@@ -695,7 +695,7 @@ pub enum Event {
     /// An item handed straight to you rather than looted from a corpse.
     ///
     /// Quest and reward currency arrives this way — the client writes only
-    /// "You have been given: <item>", with no source, no quantity and no
+    /// `You have been given: <item>`, with no source, no quantity and no
     /// corpse. It is therefore evidence that something was earned, and not
     /// evidence of what earned it.
     ItemGranted { item: String },
