@@ -568,6 +568,16 @@ pub struct Engine {
     /// keeps the names the client has proved are people out of both.
     combat: norrlog_core::collect::CombatCollector,
     encounters: Vec<Encounter>,
+    /// The fights in `encounters` that can no longer change, summed: all
+    /// but the newest, which late loot and coin can still reach. Kept as
+    /// each is pushed, so a snapshot adds two fights, not the whole log.
+    /// See [`Engine::settle`].
+    #[serde(default)]
+    settled: FightSums,
+    /// How many of `encounters` are in `settled`. A checkpoint from before
+    /// it was kept reads as 0, and the sums are rebuilt.
+    #[serde(default)]
+    settled_count: usize,
     /// Coin taken from corpses, and coin from items auto-sold on pickup.
     ///
     /// Tracked here rather than only inside encounters for the same reason as
@@ -686,6 +696,49 @@ pub struct Engine {
 
 pub use norrlog_api::LogLine;
 
+/// The fight-by-fight part of [`Totals`], for summing encounters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+struct FightSums {
+    total_damage: u64,
+    damage_to_enemies: u64,
+    items_looted: usize,
+    kills: usize,
+    your_damage: u64,
+    your_healing: u64,
+    your_damage_taken: u64,
+    deaths: u64,
+}
+
+impl FightSums {
+    fn add(&mut self, e: &Encounter, player: &str) {
+        self.total_damage += e.total_damage();
+        self.damage_to_enemies += e.damage_to_enemies();
+        self.items_looted += e.loot.len();
+        self.kills += e
+            .deaths
+            .iter()
+            .filter(|d| d.killer.as_deref() == Some(player))
+            .count();
+        if let Some(you) = e.actors.get("you") {
+            self.your_damage += you.damage_done;
+            self.your_healing += you.healing_done;
+            self.your_damage_taken += you.damage_taken;
+            self.deaths += you.deaths;
+        }
+    }
+
+    fn into_totals(self, t: &mut Totals) {
+        t.total_damage = self.total_damage;
+        t.damage_to_enemies = self.damage_to_enemies;
+        t.items_looted = self.items_looted;
+        t.kills = self.kills;
+        t.your_damage = self.your_damage;
+        t.your_healing = self.your_healing;
+        t.your_damage_taken = self.your_damage_taken;
+        t.deaths = self.deaths;
+    }
+}
+
 /// How many recent lines are kept for the alerts view.
 ///
 /// Combat writes tens of lines a second, so this is a few seconds of a busy
@@ -762,6 +815,8 @@ impl Engine {
             combat: norrlog_core::collect::CombatCollector::new(&player, game)
                 .with_spell_kinds(kinds),
             encounters: Vec::new(),
+            settled: FightSums::default(),
+            settled_count: 0,
             coin_from_corpses: 0,
             coin_from_sales: 0,
             xp_unclaimed: None,
@@ -890,6 +945,11 @@ impl Engine {
         for def in fresh.quests.sky_tracker().definitions() {
             self.quests.sky_tracker_mut().define(def.clone());
         }
+
+        // The checkpoint's sums are rebuilt rather than trusted.
+        self.settled = FightSums::default();
+        self.settled_count = 0;
+        self.settle();
 
         self.events.clear();
         self.set_live(false);
@@ -1151,8 +1211,7 @@ impl Engine {
         // last fight took "a good minute" to appear. The tick runs regardless.
         if self.live {
             if let Some(done) = self.tracker.close_if_idle(now) {
-                self.encounters.push(done);
-                self.trim_timelines();
+                self.push_encounter(done);
             }
         }
         // Permanents have no meaningful countdown, and auras re-land every few
@@ -1864,8 +1923,7 @@ impl Engine {
                 };
                 record.on_encounter_end(&done, &cx);
             }
-            self.encounters.push(done);
-            self.trim_timelines();
+            self.push_encounter(done);
         }
 
         // Loot picked up after its fight closed. This runs *after* the tracker
@@ -1917,6 +1975,29 @@ impl Engine {
     /// The fights whose timeline anyone opens are the recent ones, so older
     /// fights keep their totals and give up their detail — and say so, rather
     /// than presenting an empty timeline as a quiet fight.
+    /// File a finished fight. The one before it can no longer change, so
+    /// it joins the settled sums.
+    fn push_encounter(&mut self, done: Encounter) {
+        self.encounters.push(done);
+        self.settle();
+        self.trim_timelines();
+    }
+
+    /// Bring [`Self::settled`] up to all but the newest fight, rebuilding
+    /// it when it does not describe a prefix of `encounters` (a checkpoint
+    /// written before it was kept).
+    fn settle(&mut self) {
+        let upto = self.encounters.len().saturating_sub(1);
+        if self.settled_count > upto {
+            self.settled = FightSums::default();
+            self.settled_count = 0;
+        }
+        for e in &self.encounters[self.settled_count..upto] {
+            self.settled.add(e, &self.player);
+        }
+        self.settled_count = upto;
+    }
+
     fn trim_timelines(&mut self) {
         if self.encounters.len() <= TIMELINE_ENCOUNTERS {
             return;
@@ -4679,23 +4760,21 @@ impl Engine {
         totals.coin_copper = self.coin_from_corpses;
         totals.coin_from_sales_copper = self.coin_from_sales;
         totals.coin_total_copper = self.coin_from_corpses + self.coin_from_sales;
-        for e in self.encounters.iter().chain(in_progress) {
-            totals.total_damage += e.total_damage();
-            totals.damage_to_enemies += e.damage_to_enemies();
-
-            totals.items_looted += e.loot.len();
-            totals.kills += e
-                .deaths
-                .iter()
-                .filter(|d| d.killer.as_deref() == Some(self.player.as_str()))
-                .count();
-            if let Some(you) = e.actors.get("you") {
-                totals.your_damage += you.damage_done;
-                totals.your_healing += you.healing_done;
-                totals.your_damage_taken += you.damage_taken;
-                totals.deaths += you.deaths;
-            }
+        // The settled fights are summed already; what is left to add is the
+        // newest (late loot can still reach it) and the one in progress. A
+        // sum that does not match (an engine read back without `adopt`) is
+        // not used, and every fight is added instead.
+        let mut sums = FightSums::default();
+        let unsettled = if self.settled_count < self.encounters.len() {
+            sums = self.settled;
+            &self.encounters[self.settled_count..]
+        } else {
+            &self.encounters[..]
+        };
+        for e in unsettled.iter().chain(in_progress) {
+            sums.add(e, &self.player);
         }
+        sums.into_totals(&mut totals);
 
         // The newest encounter carries its meter so the overlay's idle mode can
         // keep the last fight on screen between pulls; the rest stay light,
@@ -4811,6 +4890,79 @@ mod tests {
         assert!(e.set_questline_tick("prize/three", true).is_err());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "{ not json");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Every fight summed from scratch: what the totals were before the
+    /// settled sums, and what they must still equal.
+    fn walked(e: &Engine) -> FightSums {
+        let mut sums = FightSums::default();
+        for f in e.encounters.iter().chain(e.tracker.current()) {
+            sums.add(f, &e.player);
+        }
+        sums
+    }
+
+    fn snapshot_sums(e: &Engine) -> FightSums {
+        let t = e.snapshot(0).totals;
+        FightSums {
+            total_damage: t.total_damage,
+            damage_to_enemies: t.damage_to_enemies,
+            items_looted: t.items_looted,
+            kills: t.kills,
+            your_damage: t.your_damage,
+            your_healing: t.your_healing,
+            your_damage_taken: t.your_damage_taken,
+            deaths: t.deaths,
+        }
+    }
+
+    /// The totals match a full walk after every line: fights closing, loot
+    /// arriving after the fight it came from closed, and a restore.
+    #[test]
+    fn settled_totals_match_a_full_walk() {
+        let mut lines = Vec::new();
+        for (i, mob) in ["a rat", "a snake", "a bat", "a gnoll"].iter().enumerate() {
+            let m = 10 * i;
+            lines.push(format!(
+                "[Tue Jul 28 14:{m:02}:00 2026] You slash {mob} for 40 points of damage."
+            ));
+            lines.push(format!(
+                "[Tue Jul 28 14:{m:02}:01 2026] {} hits YOU for 7 points of damage.",
+                capital(mob)
+            ));
+            lines.push(format!(
+                "[Tue Jul 28 14:{m:02}:02 2026] You have slain {mob}!"
+            ));
+            // Late: after the fight has closed.
+            lines.push(format!(
+                "[Tue Jul 28 14:{m:02}:30 2026] --You have looted a Bone Chip from {mob}'s corpse.--"
+            ));
+        }
+        let mut e = engine();
+        for (i, l) in lines.iter().enumerate() {
+            e.push_line(l);
+            assert_eq!(snapshot_sums(&e), walked(&e), "after line {i}: {l}");
+        }
+        assert!(e.encounters.len() >= 3, "the test needs settled fights");
+        assert_eq!(e.settled_count, e.encounters.len() - 1);
+        let want = walked(&e);
+        assert_eq!(want.items_looted, 4);
+
+        // Restored through adopt: rebuilt. Read back without it: still right.
+        let mut resumed = engine();
+        resumed.adopt(round_trip(&e));
+        assert_eq!(snapshot_sums(&resumed), want);
+        let mut stale = round_trip(&e);
+        stale.settled_count = 0;
+        stale.settled = FightSums::default();
+        assert_eq!(snapshot_sums(&stale), want);
+    }
+
+    fn capital(s: &str) -> String {
+        let mut c = s.chars();
+        c.next()
+            .map(|f| f.to_uppercase().chain(c).collect())
+            .unwrap_or_default()
     }
 
     /// Write `e` out and read it back, as a checkpoint does.
