@@ -405,6 +405,7 @@ pub struct DaemonLogLine {
 
 /// `GET /api/lockouts`: the weekly and daily grid, and the void currency.
 pub use norrlog_core::lockout::{LockoutCell, LockoutReport, VoidCurrency, VoidGrant, VoidTask};
+pub use norrlog_core::replay::{ReplayReport, ReplayTimer};
 
 /// `GET /api/session?scope=session|zone`: every fight since the session
 /// began (or in this zone), merged into one.

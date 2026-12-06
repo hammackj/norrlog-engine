@@ -691,6 +691,16 @@ pub enum Event {
     /// A task advanced. The client gives no objective text, so each of these
     /// is simply one step completed.
     TaskUpdated { task: String },
+    /// A task's replay timer: how long until it can be requested again.
+    /// `set` is the line written when the timer starts ("You have received
+    /// a replay timer for ..."); otherwise the game is restating one already
+    /// running.
+    ReplayTimer {
+        task: String,
+        /// Seconds left, as the line states them.
+        remaining: i64,
+        set: bool,
+    },
     /// An achievement was earned.
     AchievementEarned { name: String },
     /// Alternate advancement points earned. EverQuest Legends calls these

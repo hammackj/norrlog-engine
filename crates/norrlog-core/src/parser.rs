@@ -93,6 +93,8 @@ enum RuleId {
     StunEnded,
     StunAvoided,
     TaskAssigned,
+    ReplayTimerSet,
+    ReplayTimerLeft,
     ItemGranted,
     TaskUpdated,
     AchievementEarned,
@@ -658,6 +660,16 @@ static RULES: &[(RuleId, &str)] = &[
     (
         RuleId::TaskAssigned,
         r"^You have been assigned the task '(?P<task>.+)'\.$",
+    ),
+    // Missions and other replayable tasks, when the timer starts, and when
+    // the game restates it (two spaces after the colon there).
+    (
+        RuleId::ReplayTimerSet,
+        r"^You have received a replay timer for '(?P<task>.+)': (?P<d>\d+)d:(?P<h>\d+)h:(?P<m>\d+)m:(?P<s>\d+)s remaining\.$",
+    ),
+    (
+        RuleId::ReplayTimerLeft,
+        r"^'(?P<task>.+)' replay timer: +(?P<d>\d+)d:(?P<h>\d+)h:(?P<m>\d+)m:(?P<s>\d+)s remaining\.$",
     ),
     // No trailing period on this one, unlike almost every other line the
     // client writes.
@@ -1572,6 +1584,12 @@ impl Parser {
                 RuleId::StunAvoided => Event::StunAvoided,
                 RuleId::TaskAssigned => Event::TaskAssigned {
                     task: g("task").unwrap_or_default().to_string(),
+                },
+                RuleId::ReplayTimerSet | RuleId::ReplayTimerLeft => Event::ReplayTimer {
+                    task: g("task").unwrap_or_default().to_string(),
+                    remaining: (num("d") * 86_400 + num("h") * 3_600 + num("m") * 60 + num("s"))
+                        as i64,
+                    set: COMPILED.ids[idx] == RuleId::ReplayTimerSet,
                 },
                 RuleId::ItemGranted => Event::ItemGranted {
                     item: g("item").unwrap_or_default().trim().to_string(),

@@ -301,6 +301,7 @@ fn kind_name(e: &Event) -> &'static str {
         Event::StanceChanged { .. } => "StanceChanged",
         Event::TaskAssigned { .. } => "TaskAssigned",
         Event::TaskUpdated { .. } => "TaskUpdated",
+        Event::ReplayTimer { .. } => "ReplayTimer",
         Event::AchievementEarned { .. } => "AchievementEarned",
         Event::AbilityPointsGained { .. } => "AbilityPointsGained",
         Event::AbilityPointsSpent { .. } => "AbilityPointsSpent",

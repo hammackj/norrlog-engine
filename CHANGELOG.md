@@ -11,3 +11,8 @@
   whenever the code that reads a log does, so a cache of what an engine
   read can tell when it is stale.
 - `norrlog_core::Game` is exported at the crate root.
+- **Replay timers.** "You have received a replay timer for 'X'" and
+  "'X' replay timer: ... remaining." are read as `Event::ReplayTimer`, and
+  `Engine::replay_report` lists the missions still locked (soonest first)
+  and those that ran out within a day. Live EverQuest's profile has a new
+  `missions` feature.

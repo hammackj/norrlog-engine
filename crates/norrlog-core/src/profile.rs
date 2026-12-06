@@ -56,6 +56,10 @@ pub struct Profile {
     /// points at a time as a matter of course and has no such bottle, so
     /// there a large award proves nothing.
     pub aa_potions: bool,
+    /// Missions with replay timers, the Dashboard's mission tracker. Any
+    /// game's timers are read; this says the panel belongs even before one
+    /// has been seen.
+    pub missions: bool,
 }
 
 const LEGENDS: Profile = Profile {
@@ -69,6 +73,7 @@ const LEGENDS: Profile = Profile {
     item_site: "https://eqldb.hammackj.com",
     buff_overrun: None,
     aa_potions: true,
+    missions: false,
 };
 
 const EVERQUEST: Profile = Profile {
@@ -82,6 +87,7 @@ const EVERQUEST: Profile = Profile {
     item_site: "https://eqdb.hammackj.com",
     buff_overrun: Some(3),
     aa_potions: false,
+    missions: true,
 };
 
 /// The rules for `game`.
@@ -108,6 +114,7 @@ impl Profile {
             ("motes", self.motes),
             ("questlines", questlines),
             ("aa_potions", self.aa_potions),
+            ("missions", self.missions),
         ]
         .into_iter()
         .filter_map(|(name, on)| on.then_some(name))
@@ -133,7 +140,7 @@ mod tests {
         assert_eq!((p.level_cap, p.class_slots), (130, 1));
         assert_eq!(
             p.features(),
-            ["questlines"],
+            ["questlines", "missions"],
             "the Artisan's Prize and the rest"
         );
         assert_ne!(p.item_site, profile(Game::EverQuestLegends).item_site);

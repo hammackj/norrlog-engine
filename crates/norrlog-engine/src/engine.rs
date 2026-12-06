@@ -532,6 +532,9 @@ pub struct Engine {
     grants: Vec<crate::stored::StoredGrant>,
     pending_grants: Vec<(i64, String)>,
     lockouts: LockoutTracker,
+    /// Missions' replay timers.
+    #[serde(default)]
+    replays: norrlog_core::replay::ReplayTracker,
     /// Tasks and Sky quests, driven as an [`Observer`]: the same collector
     /// eqldb runs, so a kill is credited to a quest by one rule.
     quests: norrlog_core::collect::QuestCollector,
@@ -733,6 +736,7 @@ impl Engine {
             grants: Vec::new(),
             pending_grants: Vec::new(),
             lockouts: LockoutTracker::new(),
+            replays: Default::default(),
             quests: norrlog_core::collect::QuestCollector::with(
                 TaskTracker::new(),
                 SkyTracker::new(),
@@ -1275,6 +1279,14 @@ impl Engine {
             }
             Event::TaskUpdated { task } => {
                 self.lockouts.on_task_updated(entry.timestamp, task);
+            }
+            Event::ReplayTimer {
+                task,
+                remaining,
+                set,
+            } => {
+                self.replays
+                    .on_timer(entry.timestamp, task, *remaining, *set);
             }
             Event::EffectWoreOffTarget { spell, target } => {
                 // Where the span actually stops. Everything else about its
@@ -3545,6 +3557,12 @@ impl Engine {
             items,
             kills: drops.kills,
         }
+    }
+
+    /// Missions' replay timers: those running, and those run out within a
+    /// day.
+    pub fn replay_report(&self, now: i64) -> norrlog_core::replay::ReplayReport {
+        self.replays.report(now)
     }
 
     /// Weekly and daily boss lockout grid.

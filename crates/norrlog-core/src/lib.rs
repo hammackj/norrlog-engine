@@ -53,6 +53,7 @@ pub mod procs;
 pub mod profile;
 pub mod questline;
 pub mod recipe;
+pub mod replay;
 pub mod roster;
 pub mod skyquest;
 pub mod spell;
