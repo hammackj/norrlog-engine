@@ -1169,7 +1169,40 @@ impl Parser {
                 continue;
             };
             let g = |n: &str| caps.name(n).map(|m| m.as_str());
-            let num = |n: &str| g(n).and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+            // Numbers. A capture the rule leaves out is 0; one that is there
+            // but is not a number up to MAX_AMOUNT marks the whole match bad,
+            // and a bad match is dropped below, as though the rule had not
+            // matched: the line falls to the next rule and in the end to
+            // `Unknown`, never into a tracker as a wrong 0 or a wrapped value.
+            let bad = std::cell::Cell::new(false);
+            let num = |n: &str| match g(n) {
+                None => 0,
+                Some(s) => match s.trim().parse::<u64>() {
+                    Ok(v) if v <= MAX_AMOUNT => v,
+                    _ => {
+                        bad.set(true);
+                        0
+                    }
+                },
+            };
+            let num32 = |n: &str| {
+                u32::try_from(num(n)).unwrap_or_else(|_| {
+                    bad.set(true);
+                    0
+                })
+            };
+            // Seconds from `(capture, seconds per unit)` parts, checked.
+            let secs = |parts: &[(&str, u64)]| {
+                parts
+                    .iter()
+                    .try_fold(0u64, |acc, &(n, unit)| {
+                        num(n).checked_mul(unit).and_then(|v| acc.checked_add(v))
+                    })
+                    .unwrap_or_else(|| {
+                        bad.set(true);
+                        0
+                    })
+            };
 
             let ev = match COMPILED.ids[idx] {
                 RuleId::SpellDamage => Event::Damage {
@@ -1392,7 +1425,7 @@ impl Parser {
                 },
                 RuleId::Consider => Event::Consider {
                     name: g("name").unwrap_or_default().trim().to_string(),
-                    level: num("level") as u32,
+                    level: num32("level"),
                     rare: g("rare").is_some(),
                     attitude: g("attitude").unwrap_or_default().to_string(),
                     difficulty: g("difficulty").unwrap_or_default().trim().to_string(),
@@ -1483,7 +1516,7 @@ impl Parser {
                     zone: g("zone").unwrap_or_default().to_string(),
                 },
                 RuleId::WhoEntry => Event::WhoEntry {
-                    level: num("level") as u32,
+                    level: num32("level"),
                     // Legends' abbreviations, else EverQuest's class: inside
                     // the brackets after a title past 50, the whole of it below.
                     classes: g("classes")
@@ -1499,7 +1532,7 @@ impl Parser {
                     zone: g("zone").unwrap_or_default().trim().to_string(),
                 },
                 RuleId::LevelUp => Event::LevelUp {
-                    level: num("level") as u32,
+                    level: num32("level"),
                 },
                 RuleId::ChannelRoster => Event::ChannelRoster {
                     channels: g("list")
@@ -1517,34 +1550,34 @@ impl Parser {
                 RuleId::AbilityPointsGained => Event::AbilityPointsGained {
                     // The "an ability point" wording carries no number.
                     points: if g("points").is_some() {
-                        num("points") as u32
+                        num32("points")
                     } else {
                         1
                     },
-                    unspent: num("unspent") as u32,
+                    unspent: num32("unspent"),
                 },
                 RuleId::AbilityFirstRank => Event::AbilityPointsSpent {
                     ability: g("ability").unwrap_or_default().to_string(),
                     rank: 1,
-                    cost: num("cost") as u32,
+                    cost: num32("cost"),
                 },
                 RuleId::AbilityPointsSpent => Event::AbilityPointsSpent {
                     ability: g("ability").unwrap_or_default().to_string(),
-                    rank: num("rank") as u32,
-                    cost: num("cost") as u32,
+                    rank: num32("rank"),
+                    cost: num32("cost"),
                 },
                 RuleId::SpellSetLoaded => Event::SpellSetLoaded {
                     name: g("name").unwrap_or_default().to_string(),
                 },
                 RuleId::AbilityListEntry => Event::AbilityListEntry {
-                    id: num("id") as u32,
+                    id: num32("id"),
                     ability: g("ability").unwrap_or_default().to_string(),
                 },
                 RuleId::AbilityListDescription => Event::AbilityListDescription {
                     text: g("text").unwrap_or_default().to_string(),
                 },
                 RuleId::AbilityListCost => Event::AbilityListCost {
-                    cost: num("cost") as u32,
+                    cost: num32("cost"),
                 },
                 RuleId::Avoided => Event::Avoided {
                     source: self.actor(g("src").unwrap_or_default()),
@@ -1577,7 +1610,7 @@ impl Parser {
                 },
                 RuleId::SkillUp => Event::SkillUp {
                     skill: g("skill").unwrap_or_default().to_string(),
-                    value: num("value") as u32,
+                    value: num32("value"),
                 },
                 RuleId::Stunned => Event::Stunned,
                 RuleId::StunEnded => Event::StunEnded,
@@ -1587,8 +1620,16 @@ impl Parser {
                 },
                 RuleId::ReplayTimerSet | RuleId::ReplayTimerLeft => Event::ReplayTimer {
                     task: g("task").unwrap_or_default().to_string(),
-                    remaining: (num("d") * 86_400 + num("h") * 3_600 + num("m") * 60 + num("s"))
-                        as i64,
+                    remaining: i64::try_from(secs(&[
+                        ("d", 86_400),
+                        ("h", 3_600),
+                        ("m", 60),
+                        ("s", 1),
+                    ]))
+                    .unwrap_or_else(|_| {
+                        bad.set(true);
+                        0
+                    }),
                     set: COMPILED.ids[idx] == RuleId::ReplayTimerSet,
                 },
                 RuleId::ItemGranted => Event::ItemGranted {
@@ -1697,7 +1738,7 @@ impl Parser {
                 },
                 RuleId::AbilityCooldown => Event::AbilityCooldown {
                     ability: g("ability").unwrap_or_default().to_string(),
-                    remaining: num("h") * 3600 + num("m") * 60 + num("s"),
+                    remaining: secs(&[("h", 3_600), ("m", 60), ("s", 1)]),
                 },
                 RuleId::ItemProc => Event::ItemProc {
                     item: g("item").unwrap_or_default().to_string(),
@@ -1717,11 +1758,24 @@ impl Parser {
                     }
                 }
             };
+            if bad.get() {
+                continue;
+            }
             return ev;
         }
         Event::Unknown
     }
 }
+
+/// The largest number a line may carry: 2^40, about 1.1 trillion.
+///
+/// It is the overflow policy for every total built from parsed amounts.
+/// Live raid mechanics really do hit for over five billion (Assassination
+/// of Zek, 5,309,999,698), so u32 is too small; with every amount at most
+/// 2^40, a u64 total cannot overflow before 2^24 (16.7 million) maximal
+/// amounts have been added into the same one. A larger number in a line
+/// is taken as a corrupt line, not a hit.
+pub const MAX_AMOUNT: u64 = 1 << 40;
 
 /// Split `[Tue Jul 28 14:54:10 2026] message` into a unix timestamp and the
 /// message body.
@@ -1770,8 +1824,30 @@ fn parse_eq_timestamp(ts: &str) -> Option<i64> {
     let h: i64 = tp.next()?.parse().ok()?;
     let m: i64 = tp.next()?.parse().ok()?;
     let s: i64 = tp.next()?.parse().ok()?;
+    if tp.next().is_some() {
+        return None;
+    }
+    // A date that does not exist, or a clock past 23:59:59, is not a
+    // timestamp: the line is treated as having none, like a banner.
+    if !(1..=9999).contains(&year)
+        || !(1..=days_in_month(year, month)).contains(&day)
+        || !(0..24).contains(&h)
+        || !(0..60).contains(&m)
+        || !(0..60).contains(&s)
+    {
+        return None;
+    }
 
     Some(days_from_civil(year, month, day) * 86_400 + h * 3_600 + m * 60 + s)
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 fn month_from_abbrev(m: &str) -> Option<i64> {
@@ -1860,6 +1936,91 @@ mod tests {
         assert_eq!(body, "Auto attack is on.");
         // 2026-07-28T14:54:10Z
         assert_eq!(ts, 1_785_250_450);
+    }
+
+    #[test]
+    fn a_number_too_big_to_hold_is_never_a_wrong_amount() {
+        // A real raid mechanic: well past u32.
+        match p().parse_body("You slash Lord Nagafen for 5309999698 points of damage.") {
+            Event::Damage { amount, .. } => assert_eq!(amount, 5_309_999_698),
+            other => panic!("{other:?}"),
+        }
+        match p().parse_body(&format!(
+            "You slash Lord Nagafen for {MAX_AMOUNT} points of damage."
+        )) {
+            Event::Damage { amount, .. } => assert_eq!(amount, MAX_AMOUNT),
+            other => panic!("{other:?}"),
+        }
+        for line in [
+            &format!(
+                "You slash Lord Nagafen for {} points of damage.",
+                MAX_AMOUNT + 1
+            )[..],
+            "You slash Lord Nagafen for 99999999999999999999999 points of damage.",
+        ] {
+            assert!(
+                !matches!(p().parse_body(line), Event::Damage { .. }),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_duration_grammars_parse_and_overflow_is_refused() {
+        let replay = |d: &str| {
+            p().parse_body(&format!(
+                "You have received a replay timer for 'Shar Vahl': {d} remaining."
+            ))
+        };
+        match replay("1d:2h:3m:4s") {
+            Event::ReplayTimer { remaining, .. } => {
+                assert_eq!(remaining, 86_400 + 2 * 3_600 + 3 * 60 + 4)
+            }
+            other => panic!("{other:?}"),
+        }
+        // The largest part allowed; the sum in seconds still fits an i64.
+        match replay(&format!("{MAX_AMOUNT}d:0h:0m:0s")) {
+            Event::ReplayTimer { remaining, .. } => {
+                assert_eq!(remaining as u64, MAX_AMOUNT * 86_400)
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!matches!(
+            replay(&format!("{}d:0h:0m:0s", MAX_AMOUNT + 1)),
+            Event::ReplayTimer { .. }
+        ));
+    }
+
+    #[test]
+    fn coin_totals_cannot_overflow() {
+        let c = Coin::parse(&format!(
+            "{MAX_AMOUNT} platinum, {MAX_AMOUNT} gold, {MAX_AMOUNT} copper"
+        ));
+        assert_eq!(c.as_copper(), MAX_AMOUNT * 1_101);
+        assert_eq!(Coin::parse("99999999999999 platinum").platinum, 0);
+        let huge = Coin {
+            platinum: u64::MAX,
+            ..Coin::default()
+        };
+        assert_eq!(huge.as_copper(), u64::MAX);
+    }
+
+    #[test]
+    fn impossible_dates_and_clocks_are_not_timestamps() {
+        assert!(split_timestamp("[Sat Feb 29 12:00:00 2028] x").is_some());
+        for bad in [
+            "[Fri Feb 29 12:00:00 2027] x",
+            "[Mon Apr 31 12:00:00 2026] x",
+            "[Mon Nov 00 12:00:00 2026] x",
+            "[Mon Nov 16 24:00:00 2026] x",
+            "[Mon Nov 16 12:60:00 2026] x",
+            "[Mon Nov 16 12:00:60 2026] x",
+            "[Mon Nov 16 12:00:00:00 2026] x",
+            "[Mon Nov 16 99999999999999999999:00:00 2026] x",
+            "[Mon Nov 16 12:00:00 99999] x",
+        ] {
+            assert_eq!(split_timestamp(bad), None, "{bad}");
+        }
     }
 
     #[test]

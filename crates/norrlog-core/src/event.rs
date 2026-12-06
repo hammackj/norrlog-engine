@@ -288,8 +288,16 @@ pub struct Coin {
 
 impl Coin {
     /// Total value expressed in copper (1p = 10g = 100s = 1000c).
+    ///
+    /// Saturates rather than overflowing. A parsed amount cannot get near
+    /// it ([`Coin::parse`] takes no denomination past
+    /// [`MAX_AMOUNT`](crate::parser::MAX_AMOUNT)), but the fields are public.
     pub fn as_copper(&self) -> u64 {
-        self.platinum * 1000 + self.gold * 100 + self.silver * 10 + self.copper
+        self.platinum
+            .saturating_mul(1000)
+            .saturating_add(self.gold.saturating_mul(100))
+            .saturating_add(self.silver.saturating_mul(10))
+            .saturating_add(self.copper)
     }
 
     /// Parse the client's prose form.
@@ -303,8 +311,11 @@ impl Coin {
         let mut c = Coin::default();
         let tokens: Vec<&str> = raw.split_whitespace().collect();
         for pair in tokens.windows(2) {
-            let Ok(n) = pair[0].trim_end_matches(',').parse::<u64>() else {
-                continue;
+            // As with every number the parser reads, nothing past
+            // MAX_AMOUNT, so the totals built from coin stay within u64.
+            let n = match pair[0].trim_end_matches(',').parse::<u64>() {
+                Ok(n) if n <= crate::parser::MAX_AMOUNT => n,
+                _ => continue,
             };
             match pair[1].trim_end_matches([',', '.']) {
                 "platinum" => c.platinum = n,

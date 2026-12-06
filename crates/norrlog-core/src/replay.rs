@@ -84,7 +84,7 @@ impl ReplayTracker {
         if set {
             t.set_at = Some(timestamp);
         }
-        t.ready_at = timestamp + remaining.max(0);
+        t.ready_at = timestamp.saturating_add(remaining.max(0));
         t.seen_at = timestamp;
     }
 
