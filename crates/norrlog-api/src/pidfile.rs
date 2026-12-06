@@ -7,31 +7,174 @@
 //! here too, the moment it has the port, and a restart that meets a busy
 //! daemon reads it from here.
 //!
-//! The file is in the temp directory and named for the port, which, like
-//! the port, is shared by everything on the machine. A pid read from it is
-//! used only while the port is held, and only when that process is a
-//! norrlogd: a stale file can name a pid since reused by anything.
+//! # The contract
+//!
+//! - The file lives in [`runtime_dir`], a directory only this user can
+//!   write: `$XDG_RUNTIME_DIR` where it is set, otherwise a `norrlog-<uid>`
+//!   directory in the temp directory, created mode 0700 and refused if it
+//!   is a link or belongs to anyone else. (On Windows the temp directory is
+//!   already the user's own.)
+//! - It is written whole and moved into place, so a reader sees the old
+//!   record or the new one, never half of one, and a link planted at the
+//!   path is replaced, not followed.
+//! - It records the pid and, where the system says (Linux), when that
+//!   process started. [`holder`] answers only for a running process with
+//!   the daemon's name and, where recorded, the same start time: a pid the
+//!   system has since given to something else is not taken for the daemon.
+//! - What it cannot prove is that the process still holds the port. A
+//!   caller asks only when the port is busy, and should stop the process it
+//!   gets only for that reason.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// The directory pid files live in: this user's own. See the module docs.
+pub fn runtime_dir() -> std::io::Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
+            if d.is_absolute() && owned_private_dir(&d).is_ok() {
+                return Ok(d);
+            }
+        }
+        let d = std::env::temp_dir().join(format!("norrlog-{}", unsafe_free_uid()));
+        match std::fs::create_dir(&d) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let m = std::fs::symlink_metadata(&d)?;
+            if m.file_type().is_dir() && owned_by_me(&m) {
+                std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        owned_private_dir(&d)?;
+        Ok(d)
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(std::env::temp_dir())
+    }
+}
 
 /// Where the daemon on `port` writes its pid.
-pub fn path(port: u16) -> PathBuf {
-    std::env::temp_dir().join(format!("norrlogd-{port}.pid"))
+pub fn path(port: u16) -> std::io::Result<PathBuf> {
+    Ok(path_in(&runtime_dir()?, port))
+}
+
+fn path_in(dir: &Path, port: u16) -> PathBuf {
+    dir.join(format!("norrlogd-{port}.pid"))
 }
 
 /// Record this process as the daemon on `port`.
 pub fn write(port: u16) -> std::io::Result<()> {
-    std::fs::write(path(port), std::process::id().to_string())
+    write_in(&runtime_dir()?, port)
 }
 
-/// The norrlogd recorded for `port`, if the file names one that is running.
+fn write_in(dir: &Path, port: u16) -> std::io::Result<()> {
+    let me = std::process::id();
+    let record = match started(me) {
+        Some(t) => format!("{me} {t}\n"),
+        None => format!("{me}\n"),
+    };
+    let tmp = dir.join(format!(".norrlogd-{port}.{me}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    let result = (|| {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(record.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path_in(dir, port))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// The norrlogd recorded for `port`, if the record is trustworthy and names
+/// one that is running. See the module docs for what that means.
 pub fn holder(port: u16) -> Option<u32> {
-    let pid: u32 = std::fs::read_to_string(path(port))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    is_norrlogd(pid).then_some(pid)
+    holder_in(&runtime_dir().ok()?, port)
+}
+
+fn holder_in(dir: &Path, port: u16) -> Option<u32> {
+    let at = path_in(dir, port);
+    let meta = std::fs::symlink_metadata(&at).ok()?;
+    if !meta.file_type().is_file() || meta.len() > 64 {
+        return None;
+    }
+    #[cfg(unix)]
+    if !owned_by_me(&meta) {
+        return None;
+    }
+    let text = std::fs::read_to_string(&at).ok()?;
+    let mut parts = text.split_whitespace();
+    let pid: u32 = parts.next()?.parse().ok()?;
+    let recorded: Option<u64> = match parts.next() {
+        Some(t) => Some(t.parse().ok()?),
+        None => None,
+    };
+    if parts.next().is_some() || !is_norrlogd(pid) {
+        return None;
+    }
+    // A start time recorded and now different: the pid was reused.
+    if let (Some(then), Some(now)) = (recorded, started(pid)) {
+        if then != now {
+            return None;
+        }
+    }
+    Some(pid)
+}
+
+/// When `pid` started, in the kernel's clock ticks since boot: with the
+/// pid, an identity no later process can share. Linux only.
+#[cfg(target_os = "linux")]
+fn started(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name, field 2, is in parentheses and may hold spaces;
+    // field 22, starttime, is the 20th after the closing one.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn started(_pid: u32) -> Option<u64> {
+    None
+}
+
+#[cfg(unix)]
+fn unsafe_free_uid() -> u32 {
+    // SAFETY: getuid takes no arguments, touches no memory and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+#[cfg(unix)]
+fn owned_by_me(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    m.uid() == unsafe_free_uid()
+}
+
+/// `dir` is a real directory (not a link), this user's, and nobody else
+/// can write in it.
+#[cfg(unix)]
+fn owned_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let m = std::fs::symlink_metadata(dir)?;
+    if !m.file_type().is_dir() || !owned_by_me(&m) || m.mode() & 0o022 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is not a directory only this user can write",
+                dir.display()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn named_norrlogd(name: &str) -> bool {
@@ -86,14 +229,65 @@ mod tests {
         assert!(!named_norrlogd(""));
     }
 
+    /// A directory of the test's own, so nothing touches the real one.
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("norrlog-pid-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
     #[test]
-    fn a_file_naming_some_other_process_is_ignored() {
-        // A port nobody uses in tests; the pid is this test runner's own.
-        let port = 1;
-        write(port).unwrap();
-        assert_eq!(holder(port), None);
-        std::fs::write(path(port), "not a pid").unwrap();
-        assert_eq!(holder(port), None);
-        let _ = std::fs::remove_file(path(port));
+    fn a_record_naming_some_other_process_is_ignored() {
+        let d = scratch("other");
+        // This test runner's own pid, which is not a norrlogd.
+        write_in(&d, 1).unwrap();
+        let text = std::fs::read_to_string(path_in(&d, 1)).unwrap();
+        assert!(text.starts_with(&std::process::id().to_string()));
+        assert_eq!(holder_in(&d, 1), None);
+        for junk in ["not a pid", "", "1 2 3", "1 x"] {
+            std::fs::write(path_in(&d, 1), junk).unwrap();
+            assert_eq!(holder_in(&d, 1), None, "{junk:?}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn writing_replaces_a_planted_link_instead_of_following_it() {
+        let d = scratch("link");
+        let target = d.join("victim");
+        std::fs::write(&target, "keep me").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, path_in(&d, 2)).unwrap();
+            assert_eq!(holder_in(&d, 2), None, "a link is never read");
+        }
+        write_in(&d, 2).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
+        assert!(std::fs::symlink_metadata(path_in(&d, 2))
+            .unwrap()
+            .file_type()
+            .is_file());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_time_is_read_for_a_running_process() {
+        assert!(started(std::process::id()).is_some());
+        assert_eq!(started(u32::MAX), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_runtime_dir_is_private() {
+        let d = runtime_dir().unwrap();
+        owned_private_dir(&d).unwrap();
+        // One anyone can write is refused.
+        let open = scratch("open");
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(owned_private_dir(&open).is_err());
+        std::fs::remove_dir_all(&open).unwrap();
     }
 }

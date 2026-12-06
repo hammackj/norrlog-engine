@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The pid file is private.** `pidfile` keeps its record in this user's
+  runtime directory (`$XDG_RUNTIME_DIR`, or a 0700 `norrlog-<uid>` in the
+  temp directory) instead of the shared temp directory, writes it whole
+  and moves it into place, and records the process's start time (Linux)
+  so a reused pid is never taken for the daemon. `pidfile::path` now
+  returns `io::Result<PathBuf>`; `runtime_dir` is new.
 - **`/api/collect` types removed from norrlog-api.** `CollectState`,
   `CollectSeen`, `CollectSaving`, `CollectTotal`, `CollectRecording` and
   `CollectSettings` belong to the optional daemon extension that serves
