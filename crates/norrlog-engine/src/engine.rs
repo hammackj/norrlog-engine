@@ -847,12 +847,40 @@ impl Engine {
     /// leaves out: the spell database and the alert rules. As after a read
     /// of the backlog, it is not live yet, and nothing it queued while live
     /// is sent again.
+    ///
+    /// The checkpoint holds what was read from the log; the settings are the
+    /// player's word as it stands now, so this engine's win over the
+    /// checkpoint's copies, cleared ones included: buff marks, actor marks
+    /// and classes, class modules, and task and Sky definitions (applied to
+    /// what the checkpoint read, as an edit while running would be).
     pub fn adopt(&mut self, saved: Engine) {
         let mut fresh = std::mem::replace(self, saved);
         self.resolver.swap_db(&mut fresh.resolver);
         self.settings_dir = fresh.settings_dir;
         self.alerts = fresh.alerts;
         self.log_missing = fresh.log_missing;
+
+        let now: std::collections::BTreeMap<String, BuffMark> =
+            fresh.resolver.marks().into_iter().collect();
+        for (name, _) in self.resolver.marks() {
+            if !now.contains_key(&name) {
+                self.resolver.set_mark(&name, None);
+            }
+        }
+        for (name, mark) in now {
+            self.resolver.set_mark(&name, Some(mark));
+        }
+        self.actor_marks = fresh.actor_marks;
+        self.actor_classes = fresh.actor_classes;
+        self.class_modules = fresh.class_modules;
+        self.class_modules_off = fresh.class_modules_off;
+        for def in fresh.quests.task_tracker().definitions() {
+            self.quests.task_tracker_mut().define(def);
+        }
+        for def in fresh.quests.sky_tracker().definitions() {
+            self.quests.sky_tracker_mut().define(def.clone());
+        }
+
         self.events.clear();
         self.set_live(false);
     }
@@ -4734,6 +4762,74 @@ mod tests {
         std::fs::write(&p, "{ not json").unwrap();
         assert!(e.set_questline_tick("prize/three", true).is_err());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "{ not json");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Write `e` out and read it back, as a checkpoint does.
+    fn round_trip(e: &Engine) -> Engine {
+        serde_json::from_str(&serde_json::to_string(e).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_checkpoint_cannot_undo_a_settings_edit() {
+        let d = settings_dir("adopt");
+        let mut e = engine().with_settings_dir(Some(d.clone()));
+        e.set_buff_mark("Shield of Words", Some(BuffMark::Aura))
+            .unwrap();
+        e.set_buff_mark("Spirit of Wolf", Some(BuffMark::Permanent))
+            .unwrap();
+        e.set_actor_mark(
+            "Orrin",
+            Some(ActorMark {
+                role: norrlog_core::roster::Role::Player,
+                owner: None,
+                merc_type: None,
+            }),
+        )
+        .unwrap();
+        let step = |what: &str| norrlog_core::task::TaskStepDef {
+            description: format!("Slay {what}"),
+            kill_target: Some(what.to_string()),
+        };
+        e.define_task(TaskDef {
+            name: "Gnoll Cull".into(),
+            steps: vec![step("a gnoll pup")],
+        })
+        .unwrap();
+        let checkpoint = round_trip(&e);
+        e.define_task(TaskDef {
+            name: "Gnoll Cull".into(),
+            steps: vec![step("a gnoll scout")],
+        })
+        .unwrap();
+
+        // After the checkpoint: one mark changed, one cleared, the actor
+        // mark taken back.
+        e.set_buff_mark("Shield of Words", Some(BuffMark::Permanent))
+            .unwrap();
+        e.set_buff_mark("Spirit of Wolf", None).unwrap();
+        e.set_actor_mark("Orrin", None).unwrap();
+
+        let mut resumed = engine().with_settings_dir(Some(d.clone()));
+        resumed.adopt(checkpoint);
+        let marks: std::collections::BTreeMap<_, _> = resumed.buff_marks().into_iter().collect();
+        // Marks are kept by lowercased name.
+        assert_eq!(marks.get("shield of words"), Some(&BuffMark::Permanent));
+        assert_eq!(
+            marks.get("spirit of wolf"),
+            None,
+            "a cleared mark stays cleared"
+        );
+        assert_eq!(marks.len(), 1);
+        assert!(resumed.actor_marks().is_empty());
+        let cull = resumed
+            .quests
+            .task_tracker()
+            .definitions()
+            .into_iter()
+            .find(|d| d.name == "Gnoll Cull")
+            .unwrap();
+        assert_eq!(cull.steps[0].kill_target.as_deref(), Some("a gnoll scout"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
