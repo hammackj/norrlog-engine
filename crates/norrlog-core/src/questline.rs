@@ -663,6 +663,9 @@ struct Eval<'a> {
     pool: HashMap<String, u64>,
     needs: Vec<Need>,
     ready: Vec<Ready>,
+    /// The quest lines being expanded, outermost first: one that includes
+    /// itself, directly or not, stops here instead of recursing forever.
+    active: Vec<String>,
 }
 
 impl Eval<'_> {
@@ -873,6 +876,19 @@ impl Eval<'_> {
             .include
             .as_ref()
             .and_then(|inc| quests.iter().find(|q| &q.id == inc));
+        // An include that cannot be followed is shown as what is wrong, not
+        // as an empty heading (see `validate`).
+        let mut problem = None;
+        if let (Some(inc), None) = (&n.include, included) {
+            problem = Some(format!("{inc} is not a known quest line"));
+        }
+        let included = included.filter(|q| {
+            let again = self.active.contains(&q.id);
+            if again {
+                problem = Some(format!("{} includes itself", q.id));
+            }
+            !again
+        });
         if let Some(q) = included {
             let inc = &q.id;
             if s.label == *inc {
@@ -885,7 +901,9 @@ impl Eval<'_> {
                 parts: q.parts.clone(),
                 ..Default::default()
             };
+            self.active.push(q.id.clone());
             self.parts(&sub, &id, finished, quests, &mut s);
+            self.active.pop();
         } else {
             self.parts(n, &id, finished, quests, &mut s);
         }
@@ -909,6 +927,9 @@ impl Eval<'_> {
         } else {
             None
         };
+        if problem.is_some() {
+            s.status = problem;
+        }
         s.have = s.done as u32;
         let (d, t) = if n.need > 0 {
             (met.min(n.need), n.need)
@@ -1033,6 +1054,101 @@ pub fn found_in(guide: &str, zone: &str) -> bool {
     !here.is_empty() && guide.split(" or ").any(|g| place_key(g) == here)
 }
 
+/// What is wrong with a set of quest lines, so that they cannot be
+/// evaluated as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestlineError {
+    /// Two quest lines share this id.
+    Duplicate(String),
+    /// `quest` includes `include`, which is not among them.
+    Missing { quest: String, include: String },
+    /// These quest lines include each other in a ring, in this order.
+    Cycle(Vec<String>),
+}
+
+impl std::fmt::Display for QuestlineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QuestlineError::Duplicate(id) => write!(f, "two quest lines are both {id}"),
+            QuestlineError::Missing { quest, include } => {
+                write!(
+                    f,
+                    "{quest} includes {include}, which is not a quest line here"
+                )
+            }
+            QuestlineError::Cycle(ids) => {
+                write!(f, "quest lines include each other: {}", ids.join(" -> "))
+            }
+        }
+    }
+}
+
+impl std::error::Error for QuestlineError {}
+
+/// Check that `all` can be evaluated: ids are unique, every include names
+/// one of them, and no quest line includes itself, directly or through
+/// others. Two lines including a third is fine. [`evaluate`] copes with all
+/// of these without hanging, by marking the include, but a caller with its
+/// own definitions should check them here first.
+pub fn validate(all: &[Questline]) -> Result<(), QuestlineError> {
+    fn includes<'a>(n: &'a Node, out: &mut Vec<&'a str>) {
+        if let Some(i) = &n.include {
+            out.push(i);
+        }
+        for p in &n.parts {
+            includes(p, out);
+        }
+    }
+    let mut by_id: HashMap<&str, Vec<&str>> = HashMap::new();
+    for q in all {
+        let mut inc = Vec::new();
+        for p in &q.parts {
+            includes(p, &mut inc);
+        }
+        if by_id.insert(&q.id, inc).is_some() {
+            return Err(QuestlineError::Duplicate(q.id.clone()));
+        }
+    }
+    for q in all {
+        for inc in &by_id[q.id.as_str()] {
+            if !by_id.contains_key(inc) {
+                return Err(QuestlineError::Missing {
+                    quest: q.id.clone(),
+                    include: inc.to_string(),
+                });
+            }
+        }
+    }
+    // Depth first, with the path so far: an include back onto it is a ring.
+    // Iterative, so a long chain of definitions cannot exhaust the stack.
+    let mut done: HashSet<&str> = HashSet::new();
+    for q in all {
+        if done.contains(q.id.as_str()) {
+            continue;
+        }
+        let mut path: Vec<(&str, usize)> = vec![(q.id.as_str(), 0)];
+        while let Some((id, next)) = path.last().copied() {
+            let edges = &by_id[id];
+            if next == edges.len() {
+                done.insert(id);
+                path.pop();
+                continue;
+            }
+            path.last_mut().unwrap().1 += 1;
+            let to = edges[next];
+            if let Some(at) = path.iter().position(|(p, _)| *p == to) {
+                let mut ring: Vec<String> = path[at..].iter().map(|(p, _)| p.to_string()).collect();
+                ring.push(to.to_string());
+                return Err(QuestlineError::Cycle(ring));
+            }
+            if !done.contains(to) {
+                path.push((to, 0));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The quest lines no other one includes: evaluating these covers them all,
 /// each once.
 pub fn roots(all: &[Questline]) -> Vec<&Questline> {
@@ -1081,6 +1197,7 @@ pub fn evaluate(q: &Questline, all: &[Questline], ev: &Evidence, extra: &Extra) 
         pool: HashMap::new(),
         needs: Vec::new(),
         ready: Vec::new(),
+        active: vec![q.id.clone()],
     };
     let root = Node {
         parts: q.parts.clone(),
@@ -1174,6 +1291,70 @@ mod tests {
             })
         }
         walk(s, label).unwrap_or_else(|| panic!("{label} in the tree"))
+    }
+
+    fn line(id: &str, includes: &[&str]) -> Questline {
+        let parts: Vec<String> = includes
+            .iter()
+            .map(|i| format!(r#"{{ "include": "{i}" }}"#))
+            .collect();
+        q(&format!(
+            r#"{{ "id": "{id}", "name": "{id}", "about": "", "source": "", "parts": [{}] }}"#,
+            parts.join(",")
+        ))
+    }
+
+    #[test]
+    fn validate_finds_rings_missing_and_duplicate_ids() {
+        let ok = [line("a", &["b", "c"]), line("b", &["c"]), line("c", &[])];
+        assert_eq!(validate(&ok), Ok(()), "a shared include is not a ring");
+        let ring = [line("a", &["b"]), line("b", &["c"]), line("c", &["a"])];
+        assert_eq!(
+            validate(&ring),
+            Err(QuestlineError::Cycle(vec![
+                "a".into(),
+                "b".into(),
+                "c".into(),
+                "a".into()
+            ]))
+        );
+        assert_eq!(
+            validate(&[line("a", &["a"])]),
+            Err(QuestlineError::Cycle(vec!["a".into(), "a".into()]))
+        );
+        assert_eq!(
+            validate(&[line("a", &["gone"])]),
+            Err(QuestlineError::Missing {
+                quest: "a".into(),
+                include: "gone".into()
+            })
+        );
+        assert_eq!(
+            validate(&[line("a", &[]), line("a", &[])]),
+            Err(QuestlineError::Duplicate("a".into()))
+        );
+    }
+
+    #[test]
+    fn every_shipped_quest_line_validates() {
+        assert_eq!(validate(shipped()), Ok(()));
+    }
+
+    #[test]
+    fn evaluating_a_ring_or_a_missing_include_says_so_and_ends() {
+        let ring = [line("a", &["b"]), line("b", &["a"])];
+        let r = evaluate(&ring[0], &ring, &Evidence::default(), &Extra::default());
+        let b = find(&r.parts, "b");
+        let back = find(&b.parts, "a");
+        assert_eq!(back.status.as_deref(), Some("a includes itself"));
+        assert!(back.parts.is_empty() && !back.done);
+
+        let lone = [line("a", &["gone"])];
+        let r = evaluate(&lone[0], &lone, &Evidence::default(), &Extra::default());
+        assert_eq!(
+            find(&r.parts, "gone").status.as_deref(),
+            Some("gone is not a known quest line")
+        );
     }
 
     const CAKE: &str = r#"{
