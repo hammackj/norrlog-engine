@@ -919,8 +919,13 @@ impl ActiveBuff {
     }
 
     /// Still on: before it expires, or, with an overrun allowance, before
-    /// `overrun` times its duration has passed.
+    /// `overrun` times its duration has passed. One marked Permanent has no
+    /// expiry: like an until-zone spell, only its fade line or a death ends
+    /// it, so the mark decides how long it is kept as well as how it shows.
     fn alive(&self, now: i64, overrun: Option<u32>) -> bool {
+        if self.mark == Some(BuffMark::Permanent) {
+            return true;
+        }
         match (self.expires, overrun) {
             (None, _) => true,
             (Some(e), _) if e > now => true,
@@ -1047,14 +1052,16 @@ impl SpellResolver {
                 self.marks.remove(&key);
             }
         }
-        // Apply to anything currently active so the UI updates at once.
+        // Apply to anything currently active so the UI updates at once,
+        // working permanence out again by the rule a landing uses: the
+        // spell's own duration, or the mark. Only setting it would leave a
+        // buff permanent after the mark that made it so was cleared.
         let applied = self.marks.get(&key).copied();
         for b in self.active.iter_mut() {
             if b.name.to_lowercase() == key {
                 b.mark = applied;
-                if applied == Some(BuffMark::Permanent) {
-                    b.permanent = true;
-                }
+                b.permanent = applied == Some(BuffMark::Permanent)
+                    || self.db.get(b.spell_id).is_some_and(|s| s.is_permanent());
             }
         }
     }
@@ -2414,6 +2421,27 @@ mod tests {
         let b = &r.active_buffs(1000)[0];
         assert!(b.permanent);
         assert_eq!(b.mark, Some(BuffMark::Permanent));
+    }
+
+    /// Clearing a Permanent mark, or changing it to Aura, gives a running
+    /// buff its countdown back; a spell permanent of itself stays so.
+    #[test]
+    fn unmarking_permanent_restores_the_countdown() {
+        let db = db_with(vec![spell(1, "Short Buff", "On.", "Off.", 3, 10)]);
+        let mut r = SpellResolver::new(db, 50);
+        r.set_mark("Short Buff", Some(BuffMark::Permanent));
+        r.resolve_landing(1000, "On.");
+        assert!(r.active_buffs(1000)[0].permanent);
+        // Marked Permanent, it outlives its listed minute.
+        r.expire(1000 + 3600);
+        assert_eq!(r.active_buffs(1000).len(), 1);
+        r.set_mark("Short Buff", None);
+        let b = &r.active_buffs(1000)[0];
+        assert!(!b.permanent);
+        assert!(b.remaining(1000).is_some_and(|s| s > 0));
+        r.set_mark("Short Buff", Some(BuffMark::Permanent));
+        r.set_mark("Short Buff", Some(BuffMark::Aura));
+        assert!(!r.active_auras(1000)[0].permanent);
     }
 
     /// Clearing a mark hands classification back to detection.
