@@ -31,9 +31,53 @@ pub fn each_line(mut reader: impl BufRead, mut f: impl FnMut(&str)) -> std::io::
     }
 }
 
+/// The lines of `reader` as an iterator, decoded as [`each_line`] does: no
+/// CR/LF, invalid UTF-8 replaced, and a real read failure an `Err` rather
+/// than an early end. For loops that `continue` and `?`.
+pub fn lossy_lines<R: BufRead>(reader: R) -> LossyLines<R> {
+    LossyLines {
+        reader,
+        buf: Vec::new(),
+    }
+}
+
+/// See [`lossy_lines`].
+pub struct LossyLines<R> {
+    reader: R,
+    buf: Vec<u8>,
+}
+
+impl<R: BufRead> Iterator for LossyLines<R> {
+    type Item = std::io::Result<String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.buf.clear();
+        match self.reader.read_until(b'\n', &mut self.buf) {
+            Ok(0) => None,
+            Ok(_) => {
+                if self.buf.last() == Some(&b'\n') {
+                    self.buf.pop();
+                    if self.buf.last() == Some(&b'\r') {
+                        self.buf.pop();
+                    }
+                }
+                Some(Ok(String::from_utf8_lossy(&self.buf).into_owned()))
+            }
+            Err(e) => Some(Err(e)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_iterator_reads_what_each_line_reads() {
+        let text: &[u8] = b"one\r\nbad: \xff\ntwo\nlast";
+        let got: Vec<String> = lossy_lines(text).map(Result::unwrap).collect();
+        assert_eq!(got, ["one", "bad: \u{fffd}", "two", "last"]);
+    }
 
     #[test]
     fn a_bad_byte_does_not_end_the_log() {

@@ -8,19 +8,24 @@
 //! same answers.
 //!
 //! ```no_run
-//! use norrlog_core::{Parser, SpellDb};
+//! use norrlog_core::{Game, Parser, SpellDb};
 //! use norrlog_engine::Engine;
+//! use std::path::Path;
 //!
+//! # fn main() -> std::io::Result<()> {
 //! let path = "eqlog_Tharn_bertox.txt";
 //! let player = Parser::player_from_filename(path).unwrap();
-//! let mut engine = Engine::new(player, SpellDb::empty());
-//! for line in std::fs::read_to_string(path).unwrap().lines() {
-//!     engine.push_line(line);
-//! }
+//! // Which game the log is from decides the rules: level cap, classes,
+//! // what experience and buffs mean. The log's folder usually says.
+//! let game = Game::from_path(Path::new(path));
+//! let mut engine = Engine::with_game(player, SpellDb::empty(), game);
+//! engine.push_reader(std::io::BufReader::new(std::fs::File::open(path)?))?;
 //! for fight in engine.encounters().iter().chain(engine.current_encounter()) {
 //!     let s = engine.summarise(fight, false);
 //!     println!("{}: {} damage, {:.0} dps", s.title, s.your_damage, s.your_dps);
 //! }
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! Without the game's `spells_us.txt` ([`SpellDb::load`](norrlog_core::SpellDb::load))

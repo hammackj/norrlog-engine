@@ -7,18 +7,21 @@ use norrlog_core::class::ClassDetector;
 use norrlog_core::encounter::{Encounter, EncounterTracker};
 use norrlog_core::spell::{SpellDb, SpellResolver};
 use norrlog_core::{Event, Parser, SpellbookChangeKind};
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::Path;
 use std::time::Instant;
 
 fn main() -> anyhow::Result<()> {
-    let mut args = std::env::args().skip(1);
+    // Paths as the OS gives them: a log under a folder whose name is not
+    // UTF-8 still opens.
+    let mut args = std::env::args_os().skip(1);
     let path = args
         .next()
         .ok_or_else(|| anyhow::anyhow!("usage: norrlog-report <logfile> [game-dir]"))?;
     let game_dir = args.next();
 
-    let player = Parser::player_from_filename(&path).unwrap_or_else(|| "You".into());
+    let player =
+        Parser::player_from_filename(&path.to_string_lossy()).unwrap_or_else(|| "You".into());
     let parser = Parser::new(&player);
     let mut tracker = EncounterTracker::new(&player);
     let mut classes = ClassDetector::new();
@@ -39,7 +42,9 @@ fn main() -> anyhow::Result<()> {
     let mut last_ts = 0i64;
 
     let start = Instant::now();
-    for line in reader.lines() {
+    // A byte that is not UTF-8 is replaced and the line still read, as
+    // the engine's own reader does.
+    for line in norrlog_core::lines::lossy_lines(reader) {
         let line = line?;
         if line.trim().is_empty() {
             continue;

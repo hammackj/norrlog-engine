@@ -949,6 +949,14 @@ impl Engine {
     }
 
     /// Feed one raw log line.
+    /// Every line of `reader`, pushed in turn: a whole log, or what has
+    /// been added to one. A byte that is not UTF-8 is replaced and its line
+    /// still read, the same as the daemon's follower; a real read failure
+    /// is returned. Returns the number of lines.
+    pub fn push_reader(&mut self, reader: impl std::io::BufRead) -> std::io::Result<u64> {
+        norrlog_core::lines::each_line(reader, |l| self.push_line(l))
+    }
+
     pub fn push_line(&mut self, line: &str) {
         let Some(entry) = self.parser.parse_line(line) else {
             self.push_continuation(line);

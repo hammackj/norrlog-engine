@@ -5,7 +5,9 @@ use norrlog_core::feed::{Feed, Observer};
 use norrlog_core::{game::Game, ForageCollector};
 
 fn main() -> anyhow::Result<()> {
-    let path = std::env::args().nth(1).expect("a log path");
+    let Some(path) = std::env::args_os().nth(1) else {
+        anyhow::bail!("usage: forage <log>");
+    };
     let who = std::path::Path::new(&path)
         .file_stem()
         .and_then(|s| s.to_str())
