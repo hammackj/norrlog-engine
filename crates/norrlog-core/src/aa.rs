@@ -197,6 +197,15 @@ impl AaCatalog {
         }
     }
 
+    /// Entries in the latest dump: the one being read, if any.
+    fn dump_entries(&self) -> usize {
+        if self.in_dump > 0 {
+            self.in_dump
+        } else {
+            self.last_dump_entries
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.known.is_empty()
     }
@@ -204,11 +213,20 @@ impl AaCatalog {
     /// Cross-reference the catalogue with what has been bought.
     ///
     /// `owned` maps lowercased ability name to (highest rank, points spent).
+    ///
+    /// A dump still being read counts as far as its complete rows go, by
+    /// the same rule as a finished one (the longer ladder wins), so a log
+    /// that ends mid-dump, or a report asked for before the next line, sees
+    /// it. An entry still waiting for its cost line adds nothing.
     pub fn report(&self, owned: &HashMap<String, (u32, u32)>) -> AaReport {
         let mut abilities: Vec<AaAbility> = self
             .known
             .iter()
             .map(|(id, (name, ranks))| {
+                let ranks = match self.pending.get(id) {
+                    Some(reading) if self.in_dump > 0 && reading.len() > ranks.len() => reading,
+                    _ => ranks,
+                };
                 // Purchases are folded under the base name, so a toggle's
                 // catalogue entry has to look itself up without its suffix or
                 // it reports owning nothing.
@@ -276,8 +294,8 @@ impl AaCatalog {
 
         AaReport {
             visible_cost_to_finish: abilities.iter().filter_map(|a| a.cost_to_finish).sum(),
-            last_dump_entries: self.last_dump_entries,
-            dump_probably_truncated: self.last_dump_entries >= DUMP_CAP,
+            last_dump_entries: self.dump_entries(),
+            dump_probably_truncated: self.dump_entries() >= DUMP_CAP,
             undescribed,
             abilities,
         }
@@ -373,6 +391,30 @@ mod tests {
             2,
             "a shorter later dump must not lose ranks"
         );
+    }
+
+    #[test]
+    fn a_dump_the_log_ends_in_is_reported() {
+        let mut c = AaCatalog::new();
+        c.on_entry(40, "Combat Fury");
+        c.on_cost(3, "");
+        // No line after it: the log ended, or the report came first.
+        let r = c.report(&owned(&[]));
+        assert_eq!(r.abilities[0].ranks.len(), 1);
+        assert_eq!(r.abilities[0].cost_to_finish, Some(3));
+        assert_eq!(r.last_dump_entries, 1);
+        // A row with no cost line yet adds no rank.
+        c.on_entry(40, "Combat Fury");
+        assert_eq!(c.report(&owned(&[])).abilities[0].ranks.len(), 1);
+        c.on_cost(4, "");
+        assert_eq!(c.report(&owned(&[])).abilities[0].cost_to_finish, Some(7));
+        // Ending the dump changes nothing; reading it again doubles nothing.
+        c.on_other();
+        assert_eq!(c.report(&owned(&[])).abilities[0].ranks.len(), 2);
+        feed(&mut c, &[(40, "Combat Fury", 3), (40, "Combat Fury", 4)]);
+        let r = c.report(&owned(&[]));
+        assert_eq!(r.abilities[0].ranks.len(), 2);
+        assert_eq!(r.abilities[0].cost_to_finish, Some(7));
     }
 
     #[test]
