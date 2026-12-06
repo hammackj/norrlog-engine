@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`/api/collect` types removed from norrlog-api.** `CollectState`,
+  `CollectSeen`, `CollectSaving`, `CollectTotal`, `CollectRecording` and
+  `CollectSettings` belong to the optional daemon extension that serves
+  that endpoint, which now defines them itself. `Hello::collect` and
+  `Event::CollectChanged` stay, so clients still learn whether it is there.
 - **Rust 1.96 is the minimum** (`rust-version`), checked in CI with
   every target. CI also runs `cargo audit` and a rustdoc build that fails
   on broken, private or malformed links, and checks each package ships
