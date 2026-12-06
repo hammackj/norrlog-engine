@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Checkpoints leave out tells and raw lines.** A serialised `Engine`
+  no longer holds private conversations or the recent raw lines, which
+  were one more copy of them beside the log. After `adopt`, call
+  `Engine::read_tells` over the part of the log the checkpoint covered to
+  fill the tells back in; it reads only tell lines, so it is quick. An
+  older checkpoint still loads (the fields are ignored), and since the
+  fingerprint changes with this release a program keyed on
+  `FINGERPRINT` replaces its old checkpoints on the next save.
 - **Settings saves are atomic and report failure.** `set_buff_mark`,
   `set_actor_mark`, `set_actor_class`, `set_class_module`,
   `define_sky_quest` and `define_task` now return `anyhow::Result` (an

@@ -539,6 +539,10 @@ pub struct Engine {
     /// eqldb runs, so a kill is credited to a quest by one rule.
     quests: norrlog_core::collect::QuestCollector,
     aa: AaCatalog,
+    /// Private conversations: never written into a checkpoint, which would
+    /// be one more copy of them beside the log. After a restore,
+    /// [`Engine::read_tells`] reads them back from the log itself.
+    #[serde(skip)]
     tells: TellTracker,
     npcs: NpcTracker,
     /// Recent charm failures, for the resist overlay.
@@ -669,7 +673,9 @@ pub struct Engine {
     /// this happens" against something the player just watched scroll past.
     ///
     /// Live lines only: the backlog is hundreds of thousands of lines and none
-    /// of it is what just happened.
+    /// of it is what just happened. Not kept in a checkpoint: they are raw
+    /// lines, tells included, and a restored engine is not live.
+    #[serde(skip)]
     recent_lines: VecDeque<LogLine>,
     line_seq: u64,
 }
@@ -996,6 +1002,42 @@ impl Engine {
     /// is returned. Returns the number of lines.
     pub fn push_reader(&mut self, reader: impl std::io::BufRead) -> std::io::Result<u64> {
         norrlog_core::lines::each_line(reader, |l| self.push_line(l))
+    }
+
+    /// Read the tells, and only the tells, from `reader`: the part of the
+    /// log a checkpoint covered, after [`Engine::adopt`], since checkpoints
+    /// leave private conversations out. Every other line is skipped
+    /// unparsed, so this is quick even over a large log. Returns the number
+    /// of tells.
+    pub fn read_tells(&mut self, reader: impl std::io::BufRead) -> std::io::Result<u64> {
+        let mut n = 0;
+        norrlog_core::lines::each_line(reader, |line| {
+            if !(line.contains(" tells you, '") || line.contains("] You told ")) {
+                return;
+            }
+            if let Some(entry) = self.parser.parse_line(line) {
+                if matches!(entry.event, Event::Tell { .. }) {
+                    self.on_tell(&entry);
+                    n += 1;
+                }
+            }
+        })?;
+        Ok(n)
+    }
+
+    fn on_tell(&mut self, entry: &LogEntry) {
+        let Event::Tell { from, to, message } = &entry.event else {
+            return;
+        };
+        // The counterpart is whichever end is not you.
+        let outgoing = from.is_you();
+        let other = if outgoing { to } else { from };
+        self.tells.on_tell(
+            entry.timestamp,
+            &other.display(&self.player),
+            outgoing,
+            message,
+        );
     }
 
     pub fn push_line(&mut self, line: &str) {
@@ -1393,17 +1435,7 @@ impl Engine {
                     self.resolver.pause(gap);
                 }
             }
-            Event::Tell { from, to, message } => {
-                // The counterpart is whichever end is not you.
-                let outgoing = from.is_you();
-                let other = if outgoing { to } else { from };
-                self.tells.on_tell(
-                    entry.timestamp,
-                    &other.display(&self.player),
-                    outgoing,
-                    message,
-                );
-            }
+            Event::Tell { .. } => self.on_tell(&entry),
             Event::TradeOffer { item, quantity, .. } => {
                 self.npcs.on_offer(item, *quantity);
             }
@@ -4768,6 +4800,28 @@ mod tests {
     /// Write `e` out and read it back, as a checkpoint does.
     fn round_trip(e: &Engine) -> Engine {
         serde_json::from_str(&serde_json::to_string(e).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_checkpoint_holds_no_tells_and_read_tells_brings_them_back() {
+        let log =
+            "[Mon Nov 16 12:00:00 2026] Orrin tells you, 'meet at the bank, password is hunter2'\n\
+                   [Mon Nov 16 12:00:01 2026] You told Orrin, 'on my way'\n\
+                   [Mon Nov 16 12:00:02 2026] You slash a gnoll for 120 points of damage.\n";
+        let mut e = engine();
+        e.push_reader(log.as_bytes()).unwrap();
+        e.set_live(true);
+        e.push_line("[Mon Nov 16 12:00:03 2026] Orrin tells you, 'live secret'");
+        assert_eq!(e.tell_report().total_received, 2);
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(!json.contains("hunter2") && !json.contains("live secret"));
+
+        let mut resumed = engine();
+        resumed.adopt(serde_json::from_str(&json).unwrap());
+        assert_eq!(resumed.tell_report().total_received, 0);
+        assert_eq!(resumed.read_tells(log.as_bytes()).unwrap(), 2);
+        let r = resumed.tell_report();
+        assert_eq!((r.total_received, r.total_sent), (1, 1));
     }
 
     #[test]
