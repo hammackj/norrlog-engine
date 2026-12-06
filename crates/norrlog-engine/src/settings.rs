@@ -1,0 +1,117 @@
+//! Saving hand-made settings: atomically, and saying so when it fails.
+//!
+//! The settings are corrections nothing can regenerate (buff and actor
+//! marks, classes, task and Sky definitions, ticks), so a failed save must
+//! leave the last good file where it was. Each write goes to a temporary
+//! file of its own beside the target, is flushed to disk, and is renamed
+//! over the target only once it is complete.
+
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Makes each temporary name unique within the process; the process id
+/// makes it unique across processes sharing the directory.
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// Serialises read-modify-write updates of a file several engines share
+/// (`questline-ticks.json` holds every character's ticks), so two updates
+/// in one process cannot drop each other's change.
+pub(crate) static SHARED_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Replace `path` with `bytes`, or leave it as it was and say why.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = dir.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// A settings file's text; `None` when there is no such file yet. Any other
+/// failure is an error, so a file that is there but unreadable is never
+/// mistaken for an empty one and written over.
+pub(crate) fn read_optional(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "norrlog-settings-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_write_replaces_the_file_and_leaves_no_temporary() {
+        let d = dir();
+        let p = d.join("marks.json");
+        write_atomic(&p, b"one").unwrap();
+        write_atomic(&p, b"two").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_last_good_file() {
+        let d = dir();
+        let p = d.join("marks.json");
+        write_atomic(&p, b"good").unwrap();
+        // The rename cannot replace a directory: the write fails late,
+        // after the temporary was written in full.
+        let blocked = d.join("blocked.json");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("x"), b"").unwrap();
+        assert!(write_atomic(&blocked, b"new").is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "good");
+        let left: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "the temporary is removed");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn missing_is_none_and_unreadable_is_an_error() {
+        let d = dir();
+        assert_eq!(read_optional(&d.join("none.json")).unwrap(), None);
+        assert!(read_optional(&d).is_err(), "a directory is not a file");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

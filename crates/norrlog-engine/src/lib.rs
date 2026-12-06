@@ -35,6 +35,7 @@
 
 mod engine;
 pub mod record;
+mod settings;
 pub mod stored;
 
 pub use engine::*;

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Settings saves are atomic and report failure.** `set_buff_mark`,
+  `set_actor_mark`, `set_actor_class`, `set_class_module`,
+  `define_sky_quest` and `define_task` now return `anyhow::Result` (an
+  API change): the change applies at once, and an error means it was not
+  saved, with the file keeping its last good contents. Every settings
+  file is written through a temporary of its own and renamed into place.
+  `set_questline_tick` never writes over a ticks file it could not read,
+  and keeps every other character's ticks.
 - **First release as its own repository.** `norrlog-core`, `norrlog-api`
   and `norrlog-engine` moved out of the Norrlog repository, history
   included, so they can be published and used without the app.

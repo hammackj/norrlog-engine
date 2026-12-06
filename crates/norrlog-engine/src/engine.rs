@@ -807,6 +807,19 @@ impl Engine {
         self.settings_dir.as_ref().map(|d| d.join(name))
     }
 
+    /// Save `value` as the settings file `name`, atomically: on an error the
+    /// file keeps what it last held. Nothing to do without a settings
+    /// directory, where settings live in memory only.
+    fn write_settings<T: Serialize + ?Sized>(&self, name: &str, value: &T) -> anyhow::Result<()> {
+        use anyhow::Context as _;
+        let Some(path) = self.settings_file(name) else {
+            return Ok(());
+        };
+        let json = serde_json::to_string_pretty(value)?;
+        crate::settings::write_atomic(&path, json.as_bytes())
+            .with_context(|| format!("saving {}", path.display()))
+    }
+
     /// Load the spell database from the game directory, if present.
     pub fn load_spell_db(game_dir: Option<&Path>) -> SpellDb {
         let Some(dir) = game_dir else {
@@ -1918,9 +1931,13 @@ impl Engine {
     ///
     /// Held by the daemon rather than the GUI so the overlay — which has no
     /// access to GUI config — classifies identically.
-    pub fn set_buff_mark(&mut self, name: &str, mark: Option<BuffMark>) {
+    ///
+    /// The change applies at once. An error means it could not be saved: it
+    /// holds until the engine is dropped, and the file keeps what it last
+    /// held.
+    pub fn set_buff_mark(&mut self, name: &str, mark: Option<BuffMark>) -> anyhow::Result<()> {
         self.resolver.set_mark(name, mark);
-        self.save_marks();
+        self.save_marks()
     }
 
     pub fn buff_marks(&self) -> Vec<(String, BuffMark)> {
@@ -1935,18 +1952,10 @@ impl Engine {
         self.settings_file("buff-marks.json")
     }
 
-    fn save_marks(&self) {
-        let Some(path) = self.marks_path() else {
-            return;
-        };
+    fn save_marks(&self) -> anyhow::Result<()> {
         let map: std::collections::BTreeMap<String, BuffMark> =
             self.resolver.marks().into_iter().collect();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&map) {
-            let _ = std::fs::write(&path, json);
-        }
+        self.write_settings("buff-marks.json", &map)
     }
 
     fn load_marks(&mut self) {
@@ -1971,11 +1980,14 @@ impl Engine {
     /// Say what `name` is, and whose: "player", "mercenary" or "pet", with
     /// the owner for the last two. `None` takes the mark back, and the log's
     /// own evidence applies again. Saved at once, and applied to every fight,
-    /// past ones included, since the meter reads it when it is built.
-    pub fn set_actor_mark(&mut self, name: &str, mark: Option<ActorMark>) {
+    /// past ones included, since the meter reads it when it is built.    ///
+    /// The change applies at once. An error means it could not be saved: it
+    /// holds until the engine is dropped, and the file keeps what it last
+    /// held.
+    pub fn set_actor_mark(&mut self, name: &str, mark: Option<ActorMark>) -> anyhow::Result<()> {
         let key = name.trim().to_lowercase();
         if key.is_empty() {
-            return;
+            return Ok(());
         }
         match mark {
             Some(m) => {
@@ -1985,15 +1997,23 @@ impl Engine {
                 self.actor_marks.remove(&key);
             }
         }
-        self.save_actor_marks();
+        self.save_actor_marks()
     }
 
     /// Say what class `name` is, or take it back with `None`. Saved at once
     /// and applied to every fight, as the marks are.
-    pub fn set_actor_class(&mut self, name: &str, class: Option<norrlog_core::class::Class>) {
+    ///
+    /// The change applies at once. An error means it could not be saved: it
+    /// holds until the engine is dropped, and the file keeps what it last
+    /// held.
+    pub fn set_actor_class(
+        &mut self,
+        name: &str,
+        class: Option<norrlog_core::class::Class>,
+    ) -> anyhow::Result<()> {
         let key = name.trim().to_lowercase();
         if key.is_empty() {
-            return;
+            return Ok(());
         }
         match class {
             Some(c) => {
@@ -2003,20 +2023,12 @@ impl Engine {
                 self.actor_classes.remove(&key);
             }
         }
-        let Some(path) = self.settings_file("actor-classes.json") else {
-            return;
-        };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         let named: std::collections::BTreeMap<&str, &str> = self
             .actor_classes
             .iter()
             .map(|(k, c)| (k.as_str(), c.name()))
             .collect();
-        if let Ok(json) = serde_json::to_string_pretty(&named) {
-            let _ = std::fs::write(&path, json);
-        }
+        self.write_settings("actor-classes.json", &named)
     }
 
     fn load_actor_classes(&mut self) {
@@ -2068,16 +2080,8 @@ impl Engine {
         self.settings_file("actor-marks.json")
     }
 
-    fn save_actor_marks(&self) {
-        let Some(path) = self.actor_marks_path() else {
-            return;
-        };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&self.actor_marks) {
-            let _ = std::fs::write(&path, json);
-        }
+    fn save_actor_marks(&self) -> anyhow::Result<()> {
+        self.write_settings("actor-marks.json", &self.actor_marks)
     }
 
     fn load_actor_marks(&mut self) {
@@ -2233,14 +2237,18 @@ impl Engine {
         serde_json::json!({ "modules": list })
     }
 
-    /// Switch a class's module on or off. False when no class has that name.
-    pub fn set_class_module(&mut self, class: &str, enabled: bool) -> bool {
+    /// Switch a class's module on or off. `Ok(false)` when no class has
+    /// that name.    ///
+    /// The change applies at once. An error means it could not be saved: it
+    /// holds until the engine is dropped, and the file keeps what it last
+    /// held.
+    pub fn set_class_module(&mut self, class: &str, enabled: bool) -> anyhow::Result<bool> {
         let Some(m) = self
             .class_modules
             .iter()
             .find(|m| m.class.name().eq_ignore_ascii_case(class))
         else {
-            return false;
+            return Ok(false);
         };
         let name = m.class.name().to_string();
         if enabled {
@@ -2248,8 +2256,8 @@ impl Engine {
         } else {
             self.class_modules_off.insert(name);
         }
-        self.save_class_modules_off();
-        true
+        self.save_class_modules_off()?;
+        Ok(true)
     }
 
     fn class_panel(
@@ -2450,17 +2458,11 @@ impl Engine {
         self.settings_file("class-modules.json")
     }
 
-    fn save_class_modules_off(&self) {
-        let Some(path) = self.class_modules_path() else {
-            return;
-        };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let json = serde_json::json!({ "off": self.class_modules_off });
-        if let Ok(text) = serde_json::to_string_pretty(&json) {
-            let _ = std::fs::write(&path, text);
-        }
+    fn save_class_modules_off(&self) -> anyhow::Result<()> {
+        self.write_settings(
+            "class-modules.json",
+            &serde_json::json!({ "off": self.class_modules_off }),
+        )
     }
 
     fn load_class_modules_off(&mut self) {
@@ -3267,10 +3269,13 @@ impl Engine {
             .collect()
     }
 
-    /// Add or replace a Sky quest definition, and persist the catalogue.
-    pub fn define_sky_quest(&mut self, def: SkyQuestDef) {
+    /// Add or replace a Sky quest definition, and persist the catalogue.    ///
+    /// The change applies at once. An error means it could not be saved: it
+    /// holds until the engine is dropped, and the file keeps what it last
+    /// held.
+    pub fn define_sky_quest(&mut self, def: SkyQuestDef) -> anyhow::Result<()> {
         self.quests.sky_tracker_mut().define(def);
-        self.save_sky_quests();
+        self.save_sky_quests()
     }
 
     fn sky_path(&self) -> Option<std::path::PathBuf> {
@@ -3280,14 +3285,8 @@ impl Engine {
         self.settings_file("sky-quests.json")
     }
 
-    fn save_sky_quests(&self) {
-        let Some(path) = self.sky_path() else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self.quests.sky_tracker().definitions()) {
-            let _ = std::fs::write(&path, json);
-        }
+    fn save_sky_quests(&self) -> anyhow::Result<()> {
+        self.write_settings("sky-quests.json", self.quests.sky_tracker().definitions())
     }
 
     fn load_sky_quests(&mut self) {
@@ -3329,41 +3328,49 @@ impl Engine {
         self.settings_file("questline-ticks.json")
     }
 
+    /// Every character's ticks: none when there is no file yet, an error
+    /// when there is one that cannot be read, so it is never written over.
     fn read_questline_ticks(
         &self,
-    ) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
-        self.questline_ticks_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+    ) -> anyhow::Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>>
+    {
+        let Some(path) = self.questline_ticks_path() else {
+            return Ok(Default::default());
+        };
+        match crate::settings::read_optional(&path)? {
+            None => Ok(Default::default()),
+            Some(t) => serde_json::from_str(&t).map_err(|e| {
+                anyhow::anyhow!("{} is not valid ({e}); it is left as it is", path.display())
+            }),
+        }
     }
 
-    /// This character's hand ticks.
+    /// This character's hand ticks; none if the file cannot be read.
     pub fn questline_ticks(&self) -> std::collections::BTreeSet<String> {
         self.read_questline_ticks()
+            .unwrap_or_default()
             .remove(&self.player.to_lowercase())
             .unwrap_or_default()
     }
 
     /// Tick or untick a line for this character.
     pub fn set_questline_tick(&self, line: &str, on: bool) -> anyhow::Result<()> {
-        let path = self
-            .questline_ticks_path()
-            .ok_or_else(|| anyhow::anyhow!("no config directory to keep ticks in"))?;
-        let mut all = self.read_questline_ticks();
+        if self.questline_ticks_path().is_none() {
+            anyhow::bail!("no config directory to keep ticks in");
+        }
+        // Every character's ticks share the file: read, change and write it
+        // as one step, and never over a file that could not be read.
+        let _one_at_a_time = crate::settings::SHARED_FILES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut all = self.read_questline_ticks()?;
         let mine = all.entry(self.player.to_lowercase()).or_default();
         if on {
             mine.insert(line.to_string());
         } else {
             mine.remove(line);
         }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&all)?)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        self.write_settings("questline-ticks.json", &all)
     }
 
     /// Tasks and achievements.
@@ -3371,10 +3378,13 @@ impl Engine {
         self.quests.task_tracker().report()
     }
 
-    /// Seed a task's objectives, and persist them.
-    pub fn define_task(&mut self, def: TaskDef) {
+    /// Seed a task's objectives, and persist them.    ///
+    /// The change applies at once. An error means it could not be saved: it
+    /// holds until the engine is dropped, and the file keeps what it last
+    /// held.
+    pub fn define_task(&mut self, def: TaskDef) -> anyhow::Result<()> {
         self.quests.task_tracker_mut().define(def);
-        self.save_task_defs();
+        self.save_task_defs()
     }
 
     /// Where hand-seeded task definitions live between runs.
@@ -3389,16 +3399,8 @@ impl Engine {
         self.settings_file("tasks.json")
     }
 
-    fn save_task_defs(&self) {
-        let Some(path) = self.task_defs_path() else {
-            return;
-        };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&self.quests.task_tracker().definitions()) {
-            let _ = std::fs::write(&path, json);
-        }
+    fn save_task_defs(&self) -> anyhow::Result<()> {
+        self.write_settings("tasks.json", &self.quests.task_tracker().definitions())
     }
 
     fn load_task_defs(&mut self) {
@@ -4701,6 +4703,63 @@ mod tests {
 
     fn engine() -> Engine {
         Engine::new("Tharn".to_string(), SpellDb::empty())
+    }
+
+    /// A settings directory of its own for one test.
+    fn settings_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "norrlog-engine-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_tick_keeps_other_characters_and_an_unreadable_file_is_left_alone() {
+        let d = settings_dir("ticks");
+        let p = d.join("questline-ticks.json");
+        std::fs::write(&p, r#"{"orrin": ["prize/one"]}"#).unwrap();
+        let e = engine().with_settings_dir(Some(d.clone()));
+        e.set_questline_tick("prize/two", true).unwrap();
+        let all: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(all["orrin"], serde_json::json!(["prize/one"]));
+        assert_eq!(all["tharn"], serde_json::json!(["prize/two"]));
+
+        std::fs::write(&p, "{ not json").unwrap();
+        assert!(e.set_questline_tick("prize/three", true).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{ not json");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_says_so_and_keeps_the_last_file() {
+        let d = settings_dir("marks");
+        let mut e = engine().with_settings_dir(Some(d.clone()));
+        let player = ActorMark {
+            role: norrlog_core::roster::Role::Player,
+            owner: None,
+            merc_type: None,
+        };
+        e.set_actor_mark("Orrin", Some(player)).unwrap();
+        let p = d.join("actor-marks.json");
+        let saved = std::fs::read_to_string(&p).unwrap();
+        // Where the file is, a directory now stands: the save cannot land.
+        std::fs::remove_file(&p).unwrap();
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("x"), b"").unwrap();
+        assert!(e.set_actor_mark("Brennagh", None).is_err());
+        std::fs::remove_dir_all(&p).unwrap();
+        // Without a settings directory there is nowhere to fail.
+        let mut mem = engine();
+        assert!(mem.set_actor_mark("Orrin", None).is_ok());
+        assert!(saved.contains("orrin"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     fn feed(e: &mut Engine, lines: &[&str]) {
