@@ -41,9 +41,24 @@ pub mod stored;
 pub use engine::*;
 
 /// A fingerprint of the code that decides what reading a log leaves in an
-/// [`Engine`]: this crate, `norrlog-core` and `norrlog-api`. Anything saved
-/// from an engine (a snapshot, a cache) is only safe to reuse by a build
-/// with the same value.
+/// [`Engine`]: this crate, `norrlog-core` and `norrlog-api`, each one's
+/// sources, assets and manifest, and in a checkout the workspace manifest
+/// their dependency versions come from. Anything saved from an engine (a
+/// snapshot, a cache) is only safe to reuse by a build with the same value.
+///
+/// It is the engine's half of a compatibility key, not all of it. What a
+/// program that saves an engine must add to its own key:
+///
+/// - **The resolved dependencies.** Only the program building a binary
+///   knows the versions Cargo picked (serde, regex and the rest decide what
+///   is read and written too), so hash its `Cargo.lock`.
+/// - **The spell files**, or anything else passed in to read with: the
+///   same line resolves to another spell under another `spells_us.txt`.
+///   Their size and modification time are enough.
+///
+/// The player's settings (marks, classes, task and Sky definitions) need
+/// not be in the key: [`Engine::adopt`] keeps the ones loaded now over the
+/// checkpoint's, the same as an edit made while running.
 pub const FINGERPRINT: u64 = {
     let own = match u64::from_str_radix(env!("NORRLOG_SOURCE_HASH"), 16) {
         Ok(h) => h,
