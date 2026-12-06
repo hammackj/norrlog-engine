@@ -175,7 +175,14 @@ impl<'de> serde::Deserialize<'de> for PlaceKey {
         Ok(PlaceKey {
             npc: k.npc,
             zone: k.zone,
-            mode: crate::statics::intern(&k.mode),
+            mode: crate::zone::Mode::parse(&k.mode)
+                .map(crate::zone::Mode::as_str)
+                .ok_or_else(|| {
+                    <D::Error as serde::de::Error>::unknown_variant(
+                        &k.mode,
+                        &["open", "solo", "group", "instance"],
+                    )
+                })?,
             difficulty: k.difficulty,
         })
     }

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Bounded input.** Log lines are cut at `lines::MAX_LINE` (64 KiB), the
+  rest skipped without being buffered (`each_line_within` sets another
+  limit). `bundle::read_identified` refuses a file over
+  `MAX_BUNDLE_BYTES` (1 GiB); `read_identified_within` sets another.
+  `statics::intern` and `statics::key_map` are gone: checkpoint fields
+  that hold a `&'static str` are matched against their fixed sets
+  (`statics::known`, `known_or_err`, `key_map_in`), so loading a
+  checkpoint no longer leaks its strings for the life of the process.
+  Limiting the size of a checkpoint itself is the caller's, who reads it.
 - **One session rule.** `sessions()`, `session_start()`, the session's
   motes and `session_coin()` now move together: a logon line starts a
   session, and before the first logon so do the first line and any

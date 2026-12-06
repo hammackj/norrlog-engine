@@ -158,8 +158,17 @@ pub const EXTERNAL_STALE: i64 = 600;
 /// The last cast of each [`EXTERNALS`] effect seen, and by whom.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct ExternalCasts {
-    #[serde(deserialize_with = "crate::statics::key_map")]
+    #[serde(deserialize_with = "externals_map")]
     last: HashMap<&'static str, (i64, String)>,
+}
+
+/// [`ExternalCasts::last`] read back: keys are [`EXTERNALS`] names, and one
+/// no longer in the table is dropped.
+fn externals_map<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<HashMap<&'static str, (i64, String)>, D::Error> {
+    let names: Vec<&'static str> = EXTERNALS.iter().map(|x| x.name).collect();
+    crate::statics::key_map_in(d, &names)
 }
 
 impl ExternalCasts {

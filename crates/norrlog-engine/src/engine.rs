@@ -35,12 +35,16 @@ pub use norrlog_api::{AbilityGroup, EncounterSummary, GroupedAbility, MeterRow, 
 pub struct CharmFailure {
     pub at: i64,
     pub target: String,
-    /// "resisted", "immune" or "unaffected".
+    /// One of [`CHARM_FAILURE_KINDS`].
     pub kind: &'static str,
     pub spell: String,
 }
 
-/// Read back from a checkpoint with `kind` owned, then interned: a derived
+/// What a [`CharmFailure`] can be.
+pub const CHARM_FAILURE_KINDS: [&str; 3] = ["resisted", "immune", "unaffected"];
+
+/// Read back from a checkpoint with `kind` owned, then matched to
+/// [`CHARM_FAILURE_KINDS`] (an unknown kind is an error): a derived
 /// `Deserialize` would tie a `&'static str` to the deserializer's lifetime.
 impl<'de> serde::Deserialize<'de> for CharmFailure {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -55,7 +59,7 @@ impl<'de> serde::Deserialize<'de> for CharmFailure {
         Ok(CharmFailure {
             at: r.at,
             target: r.target,
-            kind: norrlog_core::statics::intern(&r.kind),
+            kind: norrlog_core::statics::known_or_err(&r.kind, &CHARM_FAILURE_KINDS)?,
             spell: r.spell,
         })
     }

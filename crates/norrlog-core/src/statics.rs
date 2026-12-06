@@ -2,42 +2,42 @@
 //!
 //! A few trackers hold `&'static str`s: a name out of a built-in table, a
 //! mode from a fixed set. A checkpoint writes them as strings, and reading
-//! one back has to produce a `'static` again: [`intern`] leaks each distinct
-//! string once and reuses it after that, so restoring any number of
-//! checkpoints costs only the handful of values those fields ever hold.
+//! one back has to produce a `'static` again: [`known`] finds it in the set
+//! it came from. Nothing read from a checkpoint is kept beyond the value
+//! that holds it, so a corrupt or hostile one cannot grow the process.
 //!
 //! And JSON keys must be strings, so a map keyed by a tuple or a struct is
 //! written as a list of pairs: [`pairs`].
 
 use serde::{Deserialize, Deserializer};
-use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
 
-/// The `'static` copy of `s`, made once per distinct string.
-pub fn intern(s: &str) -> &'static str {
-    static POOL: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let mut pool = POOL
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if let Some(&have) = pool.get(s) {
-        return have;
-    }
-    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
-    pool.insert(leaked);
-    leaked
+/// `s` as the member of `set` it equals, or `None` if it is none of them.
+pub fn known(s: &str, set: &[&'static str]) -> Option<&'static str> {
+    set.iter().copied().find(|k| *k == s)
 }
 
-/// `#[serde(deserialize_with = "crate::statics::key_map")]`, for a
-/// `HashMap<&'static str, V>`.
-pub fn key_map<'de, D, V>(d: D) -> Result<HashMap<&'static str, V>, D::Error>
+/// `s` from `set`, or a deserialisation error naming what was expected:
+/// for a field whose every value comes from a fixed set, where an unknown
+/// one means the checkpoint is not one this build wrote.
+pub fn known_or_err<E: serde::de::Error>(s: &str, set: &[&'static str]) -> Result<&'static str, E> {
+    known(s, set).ok_or_else(|| E::unknown_variant(s, &[]))
+}
+
+/// A `HashMap<&'static str, V>` read back with its keys taken from `set`.
+/// A key outside it is dropped: it named something this build no longer
+/// has, which it can do nothing with.
+pub fn key_map_in<'de, D, V>(
+    d: D,
+    set: &[&'static str],
+) -> Result<HashMap<&'static str, V>, D::Error>
 where
     D: Deserializer<'de>,
     V: Deserialize<'de>,
 {
     Ok(HashMap::<String, V>::deserialize(d)?
         .into_iter()
-        .map(|(k, v)| (intern(&k), v))
+        .filter_map(|(k, v)| Some((known(&k, set)?, v)))
         .collect())
 }
 
@@ -73,13 +73,25 @@ pub mod pairs {
 
 #[cfg(test)]
 mod tests {
-    use super::intern;
+    use super::*;
+
+    const SET: [&str; 2] = ["open", "solo"];
 
     #[test]
-    fn a_string_is_leaked_once() {
-        let a = intern("hunter");
-        let b = intern(&String::from("hunter"));
-        assert!(std::ptr::eq(a, b));
-        assert_eq!(a, "hunter");
+    fn a_value_comes_back_as_the_member_of_its_set() {
+        let read = String::from("solo");
+        let got = known(&read, &SET).unwrap();
+        assert!(std::ptr::eq(got, SET[1]), "the set's copy, not a new one");
+        assert_eq!(known("guild hall", &SET), None);
+        let e: Result<_, serde_json::Error> = known_or_err("guild hall", &SET);
+        assert!(e.is_err());
+    }
+
+    #[test]
+    fn a_key_outside_the_set_is_dropped_not_kept() {
+        let mut d = serde_json::Deserializer::from_str(r#"{"open": 1, "anything at all": 2}"#);
+        let m: HashMap<&'static str, u32> = key_map_in(&mut d, &SET).unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(m["open"], 1);
     }
 }

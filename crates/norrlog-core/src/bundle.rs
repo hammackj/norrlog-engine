@@ -2511,13 +2511,67 @@ pub fn bundle_id(bytes: &[u8]) -> String {
 /// parsed, so a caller that reads the file twice -- or parses one copy and
 /// digests another -- can produce an id that describes neither. Returning
 /// both from one read makes that impossible rather than unlikely.
+///
+/// Reads at most [`MAX_BUNDLE_BYTES`]; see [`read_identified_within`] to
+/// set another limit.
 pub fn read_identified(path: &std::path::Path) -> anyhow::Result<(Bundle, String)> {
+    read_identified_within(path, MAX_BUNDLE_BYTES)
+}
+
+/// The most [`read_identified`] reads: 1 GiB, far past any real bundle.
+pub const MAX_BUNDLE_BYTES: u64 = 1 << 30;
+
+/// [`read_identified`], refusing a file over `limit` bytes before
+/// allocating for it or parsing it. The limit is checked against what is
+/// actually read, not only the size the file system reports, so a file
+/// that grows while it is read is refused too.
+pub fn read_identified_within(
+    path: &std::path::Path,
+    limit: u64,
+) -> anyhow::Result<(Bundle, String)> {
     use anyhow::Context as _;
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
+    let too_big = || {
+        anyhow::anyhow!(
+            "{} is over the {limit}-byte limit for a bundle",
+            path.display()
+        )
+    };
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if size > limit {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("reading {}", path.display()))?;
+    if bytes.len() as u64 > limit {
+        return Err(too_big());
+    }
     let doc: Bundle = serde_json::from_slice(&bytes)
         .with_context(|| format!("parsing {} as a contribution bundle", path.display()))?;
     let id = bundle_id(&bytes);
     Ok((doc, id))
+}
+
+#[cfg(test)]
+mod read_limit_tests {
+    use super::*;
+
+    #[test]
+    fn a_bundle_over_the_limit_is_refused_unread() {
+        let dir = std::env::temp_dir().join(format!("norrlog-bundle-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.json");
+        std::fs::write(&path, vec![b' '; 100]).unwrap();
+        let e = read_identified_within(&path, 99).unwrap_err();
+        assert!(e.to_string().contains("byte limit"), "{e}");
+        // At the limit it is read (and then fails as JSON, not as size).
+        let e = read_identified_within(&path, 100).unwrap_err();
+        assert!(!e.to_string().contains("byte limit"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]
