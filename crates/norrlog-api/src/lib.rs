@@ -52,7 +52,9 @@ pub struct Hello {
     pub version: String,
     /// The daemon's [`API_VERSION`].
     pub api_version: u32,
+    /// The daemon's process id, for a client that must stop it.
     pub pid: u32,
+    /// The port it serves on.
     pub port: u16,
     /// When the daemon started, Unix seconds.
     pub started_at: i64,
@@ -62,6 +64,7 @@ pub struct Hello {
     pub log: String,
     /// From the log's filename; empty when it carries none.
     pub character: String,
+    /// The server, from the log's filename; empty when it carries none.
     pub server: String,
     /// The game install, when known.
     pub game_dir: Option<String>,
@@ -634,23 +637,32 @@ pub struct ClassInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Totals {
+    /// Fights, the one in progress included.
     pub encounters: usize,
     /// Every point dealt by both sides. Includes enemies hitting you, so it is
     /// not the figure a damage meter usually wants.
     pub total_damage: u64,
     /// Damage your side put into the enemy — the meaningful headline number.
     pub damage_to_enemies: u64,
+    /// Damage you dealt, summed over every fight.
     pub your_damage: u64,
+    /// Healing you did, summed over every fight.
     pub your_healing: u64,
+    /// Damage you took, summed over every fight.
     pub your_damage_taken: u64,
+    /// Creatures the log says you killed.
     pub kills: usize,
+    /// Times you died inside a fight.
     pub deaths: u64,
+    /// Items looted while a fight was open or just after it closed.
     pub items_looted: usize,
     /// Sessions seen in this log, and the seconds spent inside them. The
     /// denominator for any "per hour" figure, since the log's own span counts
     /// the days the game was closed.
     #[serde(default)]
     pub sessions: u32,
+    /// Seconds of play: the sum of gaps between lines shorter than 30
+    /// minutes, so a night with the game closed is not counted.
     #[serde(default)]
     pub played_seconds: i64,
     /// Coin taken directly from corpses.
@@ -677,6 +689,7 @@ pub use norrlog_core::experience::{AaPurchase, ExpSource, LevelRecord, ZoneShare
 /// level 10.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExperienceReport {
+    /// The level now; `None` until the log has said.
     pub current_level: Option<u32>,
     /// Progress through the level: from the player's bar reading when they
     /// set one for this level, otherwise as the log counts it.
@@ -687,17 +700,30 @@ pub struct ExperienceReport {
     /// Whether `current_percent` starts from a bar reading.
     #[serde(default)]
     pub calibrated: bool,
+    /// Kills that paid experience at the current level.
     pub current_kills: u32,
+    /// Seconds of play at the current level.
     pub current_seconds: i64,
+    /// Percent of a level per hour over the last 30 minutes; 0 with
+    /// fewer than two awards in that time.
     pub rate_per_hour: f64,
+    /// At `rate_per_hour`; `None` when the rate is 0.
     pub seconds_to_next_level: Option<i64>,
+    /// Over the completed levels; `None` before one completes.
     pub average_seconds_per_level: Option<i64>,
+    /// Over the completed levels; `None` before one completes.
     pub average_kills_per_level: Option<f64>,
+    /// Each completed level, with the build that earned it.
     pub levels: Vec<LevelRecord>,
+    /// Where experience came fastest, among zones played at least ten
+    /// minutes.
     pub best_zones: Vec<ExpSource>,
+    /// What paid the most experience per kill, among creatures killed
+    /// at least five times.
     pub best_mobs: Vec<ExpSource>,
     /// Alternate advancement ("ability points" in this client).
     pub aa_earned: u32,
+    /// Alternate-advancement points not yet spent, as last stated.
     pub aa_unspent: u32,
     /// Points spent on purchases visible in the log. A floor on the
     /// character's lifetime spend: ranks bought before logging began cannot
@@ -709,17 +735,25 @@ pub struct ExperienceReport {
     pub aa_unlogged_cost_max: u32,
     /// Recent rate, over `aa_window_seconds`.
     pub aa_per_hour: f64,
+    /// The window the AA rates are measured over: two hours.
     pub aa_window_seconds: i64,
     /// Rate across the whole period in which points were earned.
     pub aa_lifetime_per_hour: f64,
+    /// Where AA experience came fastest, among zones played at least ten
+    /// minutes.
     pub aa_zones: Vec<ExpSource>,
+    /// Abilities bought, by points spent, most first.
     pub aa_purchases: Vec<AaPurchase>,
     /// Experience potions. These are charge-based rather than timed: each
     /// grants five doubled awards, and charges stack.
     pub aa_potions_used: u32,
+    /// Doubled awards still to come from potions drunk.
     pub aa_potion_charges: u32,
+    /// Whether a potion is probably doubling awards now.
     pub aa_potion_active: bool,
+    /// AA awards that were doubled.
     pub aa_gains_doubled: u32,
+    /// AA awards that were not.
     pub aa_gains_normal: u32,
     /// Share of awards that were doubled, 0.0–1.0.
     pub aa_doubled_share: f64,
@@ -1116,19 +1150,28 @@ pub struct SessionDetail {
 /// One row of a live damage meter.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeterRow {
+    /// As the log names this actor.
     pub name: String,
+    /// The tracker's key: lowercased, `you` for the player.
     pub key: String,
+    /// Damage dealt in the fight.
     pub damage: u64,
+    /// `damage` per second of the whole fight, not of this actor's time
+    /// in it.
     pub dps: f64,
     /// Fraction of the encounter's total damage, 0.0–1.0. Drives bar widths.
     pub share: f64,
     /// Healing done, and its share of all healing in the fight.
     pub healing: u64,
+    /// Healing per second of the whole fight.
     pub hps: f64,
+    /// Share of all healing in the fight, 0.0–1.0.
     pub heal_share: f64,
     /// Damage absorbed, and its share of all damage absorbed.
     pub damage_taken: u64,
+    /// Share of all damage taken in the fight, 0.0–1.0.
     pub taken_share: f64,
+    /// Healing landed on this actor, from anyone.
     pub healing_received: u64,
     /// Combined crit rate across all mechanisms. Diluted by damage shields,
     /// which never crit — prefer `crit_by_kind` when the mechanism matters.
@@ -1162,7 +1205,9 @@ pub struct MeterRow {
     /// Heals cast and how many crit. Kept apart from `crit_rate`, which is
     /// damage: a healer who never swings would otherwise have no crit rate.
     pub heals: u64,
+    /// Heals that were critical.
     pub heal_crits: u64,
+    /// `heal_crits` over heals, 0.0–1.0; 0 with no heals.
     pub heal_crit_rate: f64,
     /// Overhealing, over the number of heals that stated a pre-cap figure.
     ///
@@ -1171,8 +1216,11 @@ pub struct MeterRow {
     /// unmeasured heals spilled. The denominator travels with the figure so the
     /// UI cannot present it as a share of all healing.
     pub over_healing: u64,
+    /// The full amount the heals were for, before overhealing.
     pub healing_attempted: u64,
+    /// Heals whose overheal the log let us measure.
     pub over_heal_measured: u64,
+    /// Hits over hits and misses, 0.0–1.0; 0 with no swings.
     pub accuracy: f64,
     /// True when this actor is the logging character.
     pub is_you: bool,
@@ -1197,8 +1245,10 @@ pub struct MeterRow {
     /// Only ever populated for you — the client states nobody else's.
     #[serde(default)]
     pub stunned_seconds: i64,
+    /// Stuns that landed on you (only ever counted for you).
     #[serde(default)]
     pub stuns: u32,
+    /// Stuns you avoided (only ever counted for you).
     #[serde(default)]
     pub stuns_avoided: u32,
     /// "charmed", "summoned", "pet", or absent when this is not a pet.
@@ -1272,35 +1322,52 @@ pub fn class_abbrev(name: &str) -> Option<&'static str> {
 /// A compact view of one fight, for lists and the overlay.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EncounterSummary {
+    /// Stable for the life of the engine; the key `/api/encounters/{id}` takes.
     pub id: u64,
+    /// The main enemy, or a list of them, as the log named them.
     pub title: String,
     /// Everything you fought, hardest-hit first. `title` names one of these
     /// and hides the rest behind "+N more"; this is what makes those findable,
     /// and it is what `search` matches against.
     #[serde(default)]
     pub opponents: Vec<String>,
+    /// Where it happened; `None` when the log had not said by then.
     pub zone: Option<String>,
+    /// First line of the fight, on the log's clock (see the crate docs:
+    /// local wall time read as UTC, not a real instant).
     pub start: i64,
+    /// Last line of the fight, on the same clock as `start`.
     pub end: i64,
+    /// `end - start` in seconds, at least 1, so per-second rates are
+    /// always defined.
     pub duration: i64,
     /// Every point dealt by both sides. Includes enemies hitting you, so it is
     /// not the figure a damage meter usually wants.
     pub total_damage: u64,
     /// Damage your side put into the enemy — the meaningful headline number.
     pub damage_to_enemies: u64,
+    /// Damage you dealt in the fight.
     pub your_damage: u64,
+    /// `your_damage / duration`.
     pub your_dps: f64,
+    /// Your healing per second of the fight.
     pub your_hps: f64,
+    /// Healing you did in the fight.
     pub your_healing: u64,
     /// Damage you absorbed. Surfaced alongside output so a fight that went
     /// badly is visible, not just one that went well.
     pub your_damage_taken: u64,
+    /// Times you died in the fight.
     pub your_deaths: u64,
     /// Share of the fight your charms held, 0.0–1.0.
     pub charm_uptime: f64,
+    /// Times a charm of yours broke during the fight.
     pub charm_breaks: u32,
+    /// Creatures the log says you killed in the fight.
     pub kills: usize,
+    /// Items looted from it, late loot included.
     pub loot_count: usize,
+    /// Coin taken from its corpses, in copper (1p = 1000c).
     pub coin_copper: u64,
     /// The class trio active when this was fought, e.g. "WAR/DRU/BRD".
     ///

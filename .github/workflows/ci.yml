@@ -79,6 +79,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo doc --workspace --no-deps --locked
+      # Undocumented public items may only go down. Document some, then
+      # lower tools/missing-docs-baseline to the new count.
+      - name: Missing docs do not grow
+        env:
+          RUSTDOCFLAGS: -W missing_docs
+        run: |
+          touch crates/*/src/lib.rs
+          n=$(cargo doc --workspace --no-deps --locked 2>&1 | grep -c 'missing documentation' || true)
+          max=$(cat tools/missing-docs-baseline)
+          echo "undocumented public items: $n (baseline $max)"
+          [ "$n" -le "$max" ]
 
   test:
     name: ${{ matrix.os }}

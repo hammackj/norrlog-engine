@@ -33,6 +33,14 @@ for fight in engine.encounters().iter().chain(engine.current_encounter()) {
 }
 ```
 
+What the game decides, and so what a wrong or unknown `Game` gets wrong:
+the level cap and the levels experience is counted against, which classes
+exist and how a class is told, what an experience line is worth, which buffs
+and abilities the class panels track, and which features exist at all
+(missions, quest lines, Plane of Sky). Damage, healing and fights are the
+same in both. `Engine::new` is the same as `Game::Unknown`, which uses
+Legends' rules: pick the game when you know it.
+
 Runnable, over a log of your own:
 
     cargo run -p norrlog-engine --example fights -- path/to/eqlog_Name_server.txt

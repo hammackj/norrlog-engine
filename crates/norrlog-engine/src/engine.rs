@@ -758,8 +758,11 @@ const RECENT_LINES: usize = 400;
 const TIMELINE_ENCOUNTERS: usize = 25;
 
 impl Engine {
-    /// An engine for `player`'s log, not told which game it came from.
-    /// [`with_game`](Self::with_game) when you know: the daemon always does.
+    /// An engine for `player`'s log, not told which game it came from: it
+    /// reads with EverQuest Legends' rules (level cap, classes, what
+    /// experience and buffs mean), which are wrong for a live EverQuest log.
+    /// Use [`with_game`](Self::with_game) when you know: the daemon always
+    /// does.
     pub fn new(player: String, spell_db: SpellDb) -> Engine {
         Engine::with_game(player, spell_db, Game::Unknown)
     }

@@ -28,6 +28,12 @@
 //! # }
 //! ```
 //!
+//! The game decides the level cap, the classes and how one is told, what an
+//! experience line is worth, what the class panels track and which features
+//! exist (missions, quest lines, Plane of Sky); damage, healing and fights do
+//! not depend on it. [`Engine::new`] is [`Game::Unknown`](norrlog_core::Game),
+//! read with Legends' rules, so pick the game when you know it.
+//!
 //! Without the game's `spells_us.txt` ([`SpellDb::load`](norrlog_core::SpellDb::load))
 //! damage and fights still come out; spell names, buff durations and the
 //! class guesses that rest on them do not. `examples/fights.rs` is the same
