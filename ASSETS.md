@@ -49,9 +49,10 @@ facts, no prose.
 
 ## Not shipped
 
-- **EQTraders' recipe listings** are EQTraders' work. The engine does not
-  ship them: `dd20058` took the recipe book out of the tree, and a user's
-  own copy is read from `<config dir>/recipes.json` at runtime. The book
-  is still in commits before `dd20058`. No tag or release points at those
-  commits, and none ever will.
+- **EQTraders' recipe listings** are EQTraders' work, and are neither
+  shipped nor read. The recipe book is built at runtime from recipes seen
+  in the game: those the item sites have collected (eqldb, eqdb) and those
+  a local collector has seen. An older recipe book taken from EQTraders is
+  still in commits before `dd20058`, which removed it. No tag or release
+  points at those commits, and none ever will.
 - The game's own art, and screenshot crops of it: none are shipped here.

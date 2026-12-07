@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Recipe books from the game.** `RecipeBook::use_file` can be called
+  more than once; every book named is merged, in order. A recipe's yield
+  is also read from `yields`, as the item sites write it. The docs no
+  longer point at EQTraders' listings, which are not read.
 - **Clocks.** `Engine::now()` counts from the newest line by the monotonic
   clock, so a system clock correction no longer moves live timers. The
   lockout grid and weekly tasks place the server's reset (11:00 US

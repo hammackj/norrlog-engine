@@ -9,15 +9,13 @@
 //! skilled you up in this log. Those combines are left unattributed, and no
 //! amount of cleverness about the log will fix it: the evidence is not there.
 //!
-//! So it is supplied instead. The book is a curated file, grown from
-//! EQTraders recipe listings by an import tool kept with the eqldb
-//! collector rather than here, and a product
-//! found in it is declared rather than guessed at.
-//!
-//! The book is not shipped, since the listings are EQTraders' work, not this
-//! project's. The daemon reads one from its config directory if it is there
-//! ([`RecipeBook::use_file`]); without it, combines are attributed from the
-//! log alone. Only the list of tools is built in.
+//! So it is supplied instead, and a product found in the book is declared
+//! rather than guessed at. The recipes come from the game itself: those the
+//! item sites have collected (eqldb for Legends, eqdb for EverQuest) and
+//! those a local collector has seen. The daemon gathers them into files for
+//! the game being played and names each with [`RecipeBook::use_file`];
+//! without any, combines are attributed from the log alone. Only the list of
+//! tools is built in. Nothing is taken from EQTraders' listings.
 //!
 //! # Tools are not products
 //!
@@ -43,8 +41,8 @@ use std::sync::OnceLock;
 /// What ships with the build: the tools, and no recipes.
 const EMBEDDED: &str = include_str!("../assets/recipe-tools.json");
 
-/// A full book to read on first use, set by [`RecipeBook::use_file`].
-static EXTRA: OnceLock<std::path::PathBuf> = OnceLock::new();
+/// Books to read on first use, named by [`RecipeBook::use_file`].
+static EXTRA: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// One input to a recipe.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,7 +79,7 @@ pub struct Recipe {
     /// about, not the reader.
     #[serde(default = "default_game")]
     pub game: Game,
-    #[serde(rename = "yield", default)]
+    #[serde(rename = "yield", alias = "yields", default)]
     pub yields: Option<u32>,
     #[serde(default)]
     pub trivial: Option<u32>,
@@ -143,14 +141,19 @@ impl RecipeBook {
             .collect();
     }
 
-    /// Read a full book from `path` as well, if there is one there. Takes
-    /// effect only before the first [`RecipeBook::embedded`].
+    /// Read a book from `path` as well, if there is one there. Each call
+    /// adds one: the books are merged in the order named. Takes effect only
+    /// before the first [`RecipeBook::embedded`].
     pub fn use_file(path: std::path::PathBuf) {
-        let _ = EXTRA.set(path);
+        if let Ok(mut v) = EXTRA.lock() {
+            if !v.contains(&path) {
+                v.push(path);
+            }
+        }
     }
 
-    /// The tools compiled into this build, plus the book [`use_file`] named
-    /// when it exists.
+    /// The tools compiled into this build, plus every book [`use_file`]
+    /// named that exists.
     ///
     /// [`use_file`]: RecipeBook::use_file
     pub fn embedded() -> &'static RecipeBook {
@@ -163,7 +166,8 @@ impl RecipeBook {
                 eprintln!("recipe-tools.json is not valid: {e}");
                 RecipeBook::default()
             });
-            if let Some(path) = EXTRA.get().filter(|p| p.is_file()) {
+            let paths = EXTRA.lock().map(|v| v.clone()).unwrap_or_default();
+            for path in paths.iter().filter(|p| p.is_file()) {
                 match std::fs::read_to_string(path)
                     .map_err(|e| e.to_string())
                     .and_then(|s| RecipeBook::parse(&s).map_err(|e| e.to_string()))
@@ -223,6 +227,26 @@ impl RecipeBook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A recipe as an item site serves it (eqldb's `/api/recipes`), with
+    /// fields the book does not keep, reads as a book entry.
+    #[test]
+    fn a_site_recipe_reads_as_a_book_entry() {
+        let b = RecipeBook::parse(
+            r#"{"recipes": [{"product": "Potion of Lesser Cohesion", "skill": "Alchemy",
+                "game": "everquest-legends", "trivial": 17, "yields": 2,
+                "containers": ["Medicine Bag"], "components_known": true,
+                "source": "stated",
+                "components": [{"item": "Fenugreek", "qty": 1, "vendor": false}]}]}"#,
+        )
+        .unwrap();
+        let r = &b.recipes[0];
+        assert_eq!(
+            (r.game, r.yields, r.trivial),
+            (Game::EverQuestLegends, Some(2), Some(17))
+        );
+        assert_eq!(b.skill_for("potion of lesser cohesion"), Some("Alchemy"));
+    }
 
     /// The shipped tools have to parse, since [`RecipeBook::embedded`]
     /// deliberately does not panic when they do not, and the build carries
