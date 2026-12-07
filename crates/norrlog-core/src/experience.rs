@@ -789,7 +789,15 @@ impl ExpTracker {
     }
 
     /// Note an experience gain.
+    ///
+    /// A `percent` that is not a finite number of zero or more is ignored
+    /// whole: nothing is counted and no kill is waiting on it afterwards.
+    /// The parser never produces one; this keeps a hand-built event from
+    /// putting infinity or NaN into totals that are saved as JSON.
     pub fn on_experience(&mut self, timestamp: i64, percent: f64, bonus: bool) {
+        if !is_gain(percent) {
+            return;
+        }
         self.flush_zone_time(timestamp);
         if !self.current_started {
             self.current.started = timestamp;
@@ -1103,6 +1111,11 @@ impl ExpTracker {
     }
 }
 
+/// Whether `percent` can be an experience gain: finite and not negative.
+pub fn is_gain(percent: f64) -> bool {
+    percent.is_finite() && percent >= 0.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1167,6 +1180,29 @@ mod tests {
         t.on_level_up(30, 21);
         assert!(!t.completed_levels()[0].complete);
         assert_eq!(t.completed_levels()[0].level, Some(20));
+    }
+
+    /// A gain that is not a finite, non-negative number changes nothing:
+    /// not the totals, not the zone, and it pays no kill waiting for it.
+    #[test]
+    fn a_gain_that_is_not_a_number_is_ignored() {
+        let mut t = ExpTracker::new();
+        t.on_zone(0, "Somewhere");
+        t.on_experience(10, 1.0, false);
+        t.on_kill(1_000, "a moss snake");
+        assert_eq!(t.kills_without_exp(), 1);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            t.on_experience(1_001, bad, true);
+        }
+        assert_eq!(t.current_percent(), 1.0);
+        assert_eq!(t.current_record().events, 1);
+        assert_eq!(t.current_record().bonus_events, 0);
+        assert!(t.zones_by_rate(0).iter().all(|z| z.percent == 1.0));
+        assert_eq!(t.kills_without_exp(), 1, "the snake is still unpaid");
+        t.on_experience(1_002, 2.0, false);
+        assert_eq!(t.current_percent(), 3.0);
+        let back: ExpTracker = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back.current_percent(), 3.0);
     }
 
     #[test]

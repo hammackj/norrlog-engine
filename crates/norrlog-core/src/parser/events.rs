@@ -428,7 +428,7 @@ impl Parser {
     pub(super) fn character_event(&self, id: RuleId, c: &Caps) -> Event {
         match id {
             RuleId::Experience => Event::Experience {
-                percent: c.g("pct").and_then(|s| s.parse().ok()).unwrap_or(0.0),
+                percent: c.percent_or("pct", 0.0),
                 bonus: c.g("bonus").is_some(),
             },
             RuleId::WhoAnonymous => Event::WhoEntry {
@@ -718,6 +718,18 @@ impl Caps<'_> {
                 self.bad.set(true);
                 0.0
             }
+        }
+    }
+
+    /// A percentage the line may leave out: `absent` when the capture did
+    /// not take part, else a finite decimal or the line is bad. The rule's
+    /// `[\d.]+` admits "1.2.3" and a run of digits too long for an `f64`;
+    /// reading the first as 0 would make a gain out of a garbled line, and
+    /// the second would put infinity into the totals.
+    fn percent_or(&self, n: &str, absent: f64) -> f64 {
+        match self.g(n) {
+            None => absent,
+            Some(_) => self.coord(n),
         }
     }
 

@@ -139,3 +139,34 @@ fn a_location_that_is_not_a_number_is_not_the_origin() {
         );
     }
 }
+
+/// A gain's figure is a decimal or the line is not a gain. "1.2.3" read as
+/// 0, and so as a real gain that paid a kill nothing; a run of digits too
+/// long for an `f64` read as infinity. A line with no figure is still a
+/// gain of unknown size, read as 0.
+#[test]
+fn a_malformed_experience_figure_is_not_a_gain() {
+    let huge = format!("You gain experience! ({}%)", "9".repeat(400));
+    for line in [
+        "You gain experience! (1.2.3%)",
+        "You gain experience! (.%)",
+        "You gain party experience (with a bonus)! (1..5%)",
+        &huge[..],
+    ] {
+        assert!(
+            !matches!(p().parse_body(line), Event::Experience { .. }),
+            "{line}"
+        );
+    }
+    for (line, want) in [
+        ("You gain experience!", 0.0),
+        ("You gain experience! (0.5%)", 0.5),
+        ("You gain experience! (.25%)", 0.25),
+        ("You gain experience! (12%)", 12.0),
+    ] {
+        match p().parse_body(line) {
+            Event::Experience { percent, .. } => assert_eq!(percent, want, "{line}"),
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+}

@@ -381,6 +381,9 @@ impl Engine {
                 self.tracker.note_mark(entry.timestamp, "stance", stance);
             }
             Event::LevelUp { .. } => self.on_ding(entry),
+            // A gain that is not a number (only a hand-built event can carry
+            // one) would mark a kill paid and carry infinity over a level-up.
+            Event::Experience { percent, .. } if !norrlog_core::experience::is_gain(*percent) => {}
             Event::Experience { percent, bonus } => {
                 self.xp_unclaimed = Some(entry.timestamp);
                 self.exp.on_experience(entry.timestamp, *percent, *bonus);

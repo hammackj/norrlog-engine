@@ -88,6 +88,14 @@
   memory it was meant to bound were not; the error returned is still the
   first limit reached. Included quest lines are also gone through in place
   rather than copied whole first.
+- **A garbled experience figure is not a gain.** A line such as
+  `You gain experience! (1.2.3%)` was read as a 0% gain, which marked the
+  last kill as paid, and a figure too long for a float was read as
+  infinity, which went into the totals and made the next checkpoint
+  unreadable. Such a line is now left unparsed, as other bad numbers are;
+  a gain with no figure is still a gain of unknown size.
+  `ExpTracker::on_experience` ignores a percentage that is not a finite
+  number of zero or more, and `experience::is_gain` (new) says which are.
 
 ## 0.3.0 (2026-12-07)
 

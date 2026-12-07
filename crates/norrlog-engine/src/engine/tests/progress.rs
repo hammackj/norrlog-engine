@@ -374,3 +374,33 @@ fn kills_left_at_this_levels_rate() {
     e.set_xp_bar(Some(95.)).unwrap();
     assert_eq!(e.snapshot(1).exp.kills_to_next_level, Some(2));
 }
+
+/// A garbled gain is not a gain: "1.2.3%" counted as a 0% one, and a figure
+/// too long for an `f64` put infinity into the count, which a checkpoint
+/// wrote as `null` and could not read back.
+#[test]
+fn a_malformed_gain_changes_nothing_and_the_checkpoint_reads_back() {
+    let mut e = engine();
+    let huge = format!(
+        "[Tue Jul 28 14:02:00 2026] You gain experience! ({}%)",
+        "9".repeat(400)
+    );
+    feed(
+        &mut e,
+        &[
+            "[Tue Jul 28 14:00:00 2026] You have gained a level! Welcome to level 42!",
+            "[Tue Jul 28 14:01:00 2026] You gain experience! (1.500%)",
+            "[Tue Jul 28 14:02:00 2026] You gain experience! (1.2.3%)",
+            &huge,
+            "[Tue Jul 28 14:03:00 2026] You gain experience!",
+        ],
+    );
+    let x = e.exp.current_record().clone();
+    assert_eq!(
+        (x.percent, x.events),
+        (1.5, 2),
+        "the bare gain still counts"
+    );
+    let back = round_trip(&e);
+    assert_eq!(back.snapshot(1).exp.percent, 1.5);
+}
