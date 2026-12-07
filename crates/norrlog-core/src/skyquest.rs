@@ -16,8 +16,10 @@
 //!
 //! # Counting
 //!
-//! Counts are what you have looted minus what you have handed in. Turn-ins
-//! *are* logged, as a run of offers closed by a trade:
+//! Counts are what you have looted minus what you have handed in, kept as
+//! a running balance in log order that never goes below zero: a log that
+//! begins mid-session can hand in what it never saw looted. Turn-ins *are*
+//! logged, as a run of offers closed by a trade:
 //!
 //! ```text
 //! You offered 1 Efreeti Scimitar to Strandar Pinemist.
@@ -96,8 +98,13 @@ pub struct SkyItemProgress {
     pub looted: u32,
     /// Times it has been handed to an NPC.
     pub turned_in: u32,
-    /// Looted minus handed in, sold or transmuted on pickup — what you
-    /// should actually be holding.
+    /// What you should actually be holding: what was looted and kept, less
+    /// what has been handed in since, as a running balance in log order
+    /// that never drops below zero.
+    ///
+    /// Not `looted - turned_in`: a log that starts mid-session can show a
+    /// hand-in of something looted before it began, and that must not
+    /// cancel a copy looted afterwards.
     pub held: u32,
     pub have: bool,
 }
@@ -230,6 +237,14 @@ pub struct SkyTracker {
     /// bags: auto-sold, or transmuted into something else on pickup.
     #[serde(default)]
     gone: HashMap<String, u32>,
+    /// Lowercased item name to how many you hold now: kept loot in, hand-ins
+    /// out, in log order, floored at zero on each removal.
+    ///
+    /// `None` in a tracker saved before this was kept, which is worked out
+    /// from the counters above the first time it is needed — the best that
+    /// can be done without the order.
+    #[serde(default)]
+    held: Option<HashMap<String, u32>>,
     /// Offers awaiting the line that closes the trade.
     pending_offers: Vec<(String, u64)>,
     /// Who [`Self::pending_offers`] were made to, lowercased. One trade
@@ -260,8 +275,42 @@ impl SkyTracker {
     pub fn new() -> Self {
         Self {
             defs: seed_quests(),
+            held: Some(HashMap::new()),
             ..Self::default()
         }
+    }
+
+    /// Held, as a tracker saved before the running balance was kept worked it
+    /// out:
+    /// looted less handed in less gone, regardless of order.
+    fn legacy_held(&self, key: &str) -> u32 {
+        let of = |m: &HashMap<String, u32>| m.get(key).copied().unwrap_or(0);
+        of(&self.looted)
+            .saturating_sub(of(&self.turned_in))
+            .saturating_sub(of(&self.gone))
+    }
+
+    /// How many of an item (by [`item_key`]) you hold now.
+    fn held_of(&self, key: &str) -> u32 {
+        match &self.held {
+            Some(h) => h.get(key).copied().unwrap_or(0),
+            None => self.legacy_held(key),
+        }
+    }
+
+    /// The running balance, brought over from the counters first if this
+    /// tracker was saved before it was kept.
+    fn held_mut(&mut self) -> &mut HashMap<String, u32> {
+        if self.held.is_none() {
+            let h = self
+                .looted
+                .keys()
+                .map(|k| (k.clone(), self.legacy_held(k)))
+                .filter(|(_, n)| *n > 0)
+                .collect();
+            self.held = Some(h);
+        }
+        self.held.get_or_insert_with(HashMap::new)
     }
 
     /// Replace the catalogue. Used when the caller loads it from disk.
@@ -309,10 +358,16 @@ impl SkyTracker {
 
     /// Note an item entering your inventory.
     pub fn on_loot(&mut self, item: &str, quantity: u64) {
-        add(
-            self.looted.entry(item_key(item)).or_insert(0),
-            quantity.max(1),
-        );
+        let n = quantity.max(1);
+        // The balance first: brought over from the counters, it must not
+        // already include this.
+        add(self.held_mut().entry(item_key(item)).or_insert(0), n);
+        self.count_looted(item, n);
+    }
+
+    /// Count an item as looted, whether or not it stayed.
+    fn count_looted(&mut self, item: &str, n: u64) {
+        add(self.looted.entry(item_key(item)).or_insert(0), n);
     }
 
     /// Note an item looted, and what became of it on pickup.
@@ -343,7 +398,7 @@ impl SkyTracker {
     }
 
     fn on_loot_gone(&mut self, item: &str, n: u64) {
-        self.on_loot(item, n);
+        self.count_looted(item, n);
         add(self.gone.entry(item_key(item)).or_insert(0), n);
     }
 
@@ -389,6 +444,13 @@ impl SkyTracker {
             return;
         }
         for (item, qty) in &offered {
+            // Floored: more handed in than the log saw looted came from
+            // before it began, and leaves nothing of a later drop owed. The
+            // balance before the counter, which it may be brought over from.
+            let n = u32::try_from(*qty).unwrap_or(u32::MAX);
+            if let Some(h) = self.held_mut().get_mut(item) {
+                *h = h.saturating_sub(n);
+            }
             add(self.turned_in.entry(item.clone()).or_insert(0), *qty);
         }
 
@@ -479,8 +541,7 @@ impl SkyTracker {
                         let key = item_key(&i.name);
                         let looted = *self.looted.get(&key).unwrap_or(&0);
                         let turned_in = *self.turned_in.get(&key).unwrap_or(&0);
-                        let gone = *self.gone.get(&key).unwrap_or(&0);
-                        let held = looted.saturating_sub(turned_in).saturating_sub(gone);
+                        let held = self.held_of(&key);
                         SkyItemProgress {
                             island: i.source.as_deref().and_then(island_of).map(str::to_string),
                             name: i.name,
@@ -1058,6 +1119,89 @@ mod tests {
                 .completed,
             2
         );
+    }
+
+    /// A log that starts mid-session can open with a hand-in of items looted
+    /// before it began. A copy looted afterwards is in the bags, and must
+    /// read as held.
+    #[test]
+    fn a_hand_in_from_before_the_log_does_not_cancel_a_later_drop() {
+        let mut t = SkyTracker::new();
+        for i in ["Wind Rune Izah", "Storm Sky Opal", "Efreeti Scimitar"] {
+            t.on_offer("Strandar Pinemist", i, 1);
+        }
+        t.on_trade_complete(1000, "Strandar Pinemist");
+        t.on_looted("Wind Rune Izah", 1, &LootDisposition::Kept);
+        // Sold on pickup: looted, never held.
+        t.on_looted(
+            "Storm Sky Opal",
+            1,
+            &LootDisposition::Sold(crate::event::Coin::default()),
+        );
+        // Transmuted into its own grade: one of it, held.
+        t.on_looted(
+            "Efreeti Scimitar",
+            1,
+            &LootDisposition::Transmuted {
+                into: "Efreeti Scimitar +1".into(),
+            },
+        );
+
+        let r = t.report(&["Druid".to_string()]);
+        let nature = r
+            .quests
+            .iter()
+            .find(|q| q.name == "Druid Test of Nature")
+            .unwrap();
+        assert_eq!(nature.completed, 1);
+        let by = |n: &str| nature.items.iter().find(|i| i.name == n).unwrap();
+        let rune = by("Wind Rune Izah");
+        assert_eq!((rune.looted, rune.turned_in, rune.held), (1, 1, 1));
+        assert!(rune.have);
+        let opal = by("Storm Sky Opal");
+        assert_eq!((opal.looted, opal.turned_in, opal.held), (1, 1, 0));
+        let blade = by("Efreeti Scimitar");
+        assert_eq!((blade.looted, blade.turned_in, blade.held), (1, 1, 1));
+
+        // Handing in more than is held leaves none, never a debt.
+        t.on_offer("Strandar Pinemist", "Wind Rune Izah", 3);
+        t.on_trade_complete(2000, "Strandar Pinemist");
+        t.on_loot("Wind Rune Izah", 1);
+        let r = t.report(&[]);
+        let rune = r
+            .quests
+            .iter()
+            .flat_map(|q| q.items.iter())
+            .find(|i| i.name == "Wind Rune Izah")
+            .unwrap();
+        assert_eq!((rune.looted, rune.turned_in, rune.held), (2, 4, 1));
+    }
+
+    /// A tracker saved before the running balance was kept still reads, with
+    /// held worked out from its counters, and carries on from there.
+    #[test]
+    fn a_tracker_saved_without_the_balance_still_reads() {
+        let mut t = SkyTracker::new();
+        t.on_loot("Wind Rune Izah", 3);
+        t.on_offer("Strandar Pinemist", "Wind Rune Izah", 1);
+        t.on_trade_complete(1000, "Strandar Pinemist");
+        let mut saved = serde_json::to_value(&t).unwrap();
+        saved.as_object_mut().unwrap().remove("held");
+        let mut old: SkyTracker = serde_json::from_value(saved).unwrap();
+        let held = |t: &SkyTracker| {
+            t.report(&[])
+                .quests
+                .iter()
+                .flat_map(|q| q.items.clone())
+                .find(|i| i.name == "Wind Rune Izah")
+                .unwrap()
+                .held
+        };
+        assert_eq!(held(&old), 2);
+        old.on_offer("Strandar Pinemist", "Wind Rune Izah", 1);
+        old.on_trade_complete(2000, "Strandar Pinemist");
+        old.on_loot("Wind Rune Izah", 1);
+        assert_eq!(held(&old), 2);
     }
 
     /// A trade backed out of must not consume anything.

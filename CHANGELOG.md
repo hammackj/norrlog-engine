@@ -24,6 +24,16 @@
   next edit of that file, over what the file then holds; for an entry the
   engine changed its edit wins, and every other entry keeps what the file
   holds. `Engine::with_settings_dir` documents the rule.
+- **A Sky item looted after a hand-in reads as held, even when the log
+  starts with the hand-in.** A log that begins mid-session can show a
+  turn-in of items looted before it started; held was looted less handed
+  in, so a copy looted afterwards still read as 0 held. Held is now a
+  running balance in log order that stops at zero on each hand-in, with
+  the lifetime looted and turned-in counts kept as before. A saved tracker
+  from an earlier version works its balance out from those counts. The
+  quest-line estimate of what is held (without an inventory dump, or since
+  the last one) is worked out the same way, where it used to net every
+  move before stopping at zero.
 
 ## 0.3.0 (2026-12-07)
 

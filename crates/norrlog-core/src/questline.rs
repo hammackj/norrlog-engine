@@ -748,26 +748,30 @@ impl Eval<'_> {
     /// going out (into combines, to merchants, to NPCs) -- which overcounts
     /// what was destroyed, banked on another character or traded away, and
     /// is why a dump is asked for.
+    ///
+    /// The moves are applied in the order the log shows them, and the
+    /// balance never drops below zero on the way: a removal of more than
+    /// is known to be held took something from before the log (or the
+    /// dump), and must not cancel what comes in afterwards. Netting every
+    /// move first and flooring only the total made a log that starts with
+    /// a hand-in read a later drop as not held.
     fn available(&mut self, k: &str) -> u64 {
         if let Some(n) = self.pool.get(k) {
             return *n;
         }
         let moves = self.ev.moves.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        let run = |start: i64, moves: &mut dyn Iterator<Item = &(i64, i64)>| {
+            moves.fold(start, |a, (_, d)| a.saturating_add(*d).max(0)) as u64
+        };
         let n = match &self.extra.held {
             Some(h) => {
                 let since = self.extra.held_at.unwrap_or(i64::MAX);
-                let after = moves
-                    .iter()
-                    .filter(|(t, _)| *t > since)
-                    .fold(0i64, |a, (_, d)| a.saturating_add(*d));
-                signed(h.get(k).copied().unwrap_or(0))
-                    .saturating_add(after)
-                    .max(0) as u64
+                run(
+                    signed(h.get(k).copied().unwrap_or(0)),
+                    &mut moves.iter().filter(|(t, _)| *t > since),
+                )
             }
-            None => moves
-                .iter()
-                .fold(0i64, |a, (_, d)| a.saturating_add(*d))
-                .max(0) as u64,
+            None => run(0, &mut moves.iter()),
         };
         self.pool.insert(k.to_string(), n);
         n
@@ -1881,6 +1885,41 @@ mod tests {
             .iter()
             .filter(|p| p.label == "Celestial Essence")
             .all(|p| p.done));
+    }
+
+    /// A log that starts by using up something got before it began must not
+    /// cancel what comes in later, with or without a dump. (Used in a
+    /// combine rather than handed in: a hand-in ticks its lines as turned
+    /// in whatever is held.)
+    #[test]
+    fn a_removal_from_before_the_log_does_not_cancel_a_later_drop() {
+        let q = q(CAKE);
+        let ess = |r: &QuestlineReport| {
+            find(&r.parts, "Cake")
+                .parts
+                .iter()
+                .filter(|p| p.label == "Celestial Essence")
+                .map(|p| p.done)
+                .collect::<Vec<_>>()
+        };
+        let mut ev = Evidence {
+            keep_all: true,
+            ..Default::default()
+        };
+        // A rotated log: two used up that it never saw come in.
+        ev.on_used(10, "Celestial Essence", 2);
+        ev.on_looted(20, "Celestial Essence", 1, &LootDisposition::Kept);
+        let r = evaluate(&q, &[], &ev, &Extra::default());
+        assert_eq!(ess(&r), [true, false], "the later drop is held");
+
+        // A dump saying none were held, then the same moves after it.
+        let extra = Extra {
+            held: Some(HashMap::new()),
+            held_at: Some(5),
+            ..Default::default()
+        };
+        let r = evaluate(&q, &[], &ev, &extra);
+        assert_eq!(ess(&r), [true, false], "brought up to date in order");
     }
 
     #[test]
