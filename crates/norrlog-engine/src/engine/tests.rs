@@ -225,6 +225,36 @@ fn a_failed_save_says_so_and_keeps_the_last_file() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// The task list judged a weekly task by the last task line it saw, so a
+/// reset passed with only other lines since left it reading as to do.
+#[test]
+fn a_weekly_task_is_judged_at_the_engines_time() {
+    let task = "Potential of the Void - Lord Nagafen - Weekly";
+    let mut e = engine();
+    let assigned = format!("[Mon Nov 30 20:00:00 2026] You have been assigned the task '{task}'.");
+    feed(&mut e, &[&assigned]);
+    let rec = |e: &Engine| {
+        e.task_report()
+            .tasks
+            .into_iter()
+            .find(|t| t.name == task)
+            .unwrap()
+    };
+    assert!(rec(&e).still_to_do, "assigned this week, not done");
+
+    // Wednesday, after Tuesday's reset: nothing about the task, only a cast.
+    feed(
+        &mut e,
+        &["[Wed Dec 02 20:00:00 2026] You begin casting Spirit of Wolf."],
+    );
+    let r = rec(&e);
+    assert_eq!(r.still_to_do, r.outstanding(e.now()));
+    assert!(
+        !r.still_to_do,
+        "the reset has passed: last week's assignment is not this week's work"
+    );
+}
+
 fn feed(e: &mut Engine, lines: &[&str]) {
     for l in lines {
         e.push_line(l);

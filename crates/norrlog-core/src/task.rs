@@ -432,13 +432,24 @@ impl TaskTracker {
         self.utc_offset = offset;
     }
 
-    /// Tasks with the most recent activity first.
+    /// Tasks with the most recent activity first, judged as of the last
+    /// line this tracker was shown.
+    ///
+    /// Against the log's own clock, not the wall clock: a log being re-read
+    /// from a week ago must be judged against the week it describes. A
+    /// caller that knows the log's time better (the tracker only sees the
+    /// lines about tasks) uses [`Self::report_at`].
     pub fn report(&self) -> TaskReport {
+        self.report_at(self.last_at)
+    }
+
+    /// Tasks with the most recent activity first, with whether each is
+    /// still to do judged at `now`, on the log's clock. A weekly task
+    /// assigned before a reset `now` has passed is no longer to do, though
+    /// nothing about tasks was written since.
+    pub fn report_at(&self, now: i64) -> TaskReport {
         let mut tasks: Vec<TaskRecord> = self.tasks.values().cloned().collect();
         tasks.sort_by_key(|t| std::cmp::Reverse(t.last_progress().or(t.assigned).unwrap_or(0)));
-        // Against the log's own clock, not the wall clock: a log being re-read
-        // from a week ago must be judged against the week it describes.
-        let now = self.last_at;
         for t in tasks.iter_mut() {
             t.still_to_do = t.outstanding_at(now, self.utc_offset);
         }
@@ -533,6 +544,20 @@ mod tests {
         // Zoning in next week does put it back.
         t.on_assigned(next_week, "Potential of the Void - Lord Nagafen - Weekly");
         assert!(t.report().tasks[0].outstanding(next_week + 60));
+    }
+
+    /// `report` is a snapshot as of the last task line; `report_at` judges
+    /// at the time the caller gives, which can be past a reset no task line
+    /// has crossed.
+    #[test]
+    fn report_at_judges_the_week_at_the_time_given() {
+        let task = "Potential of the Void - Lord Nagafen - Weekly";
+        let mut t = TaskTracker::new();
+        t.on_assigned(1_786_527_029, task);
+        assert!(t.report().tasks[0].still_to_do);
+        let next_week = 1_786_527_029 + 8 * 24 * 60 * 60;
+        assert!(!t.report_at(next_week).tasks[0].still_to_do);
+        assert!(t.report().tasks[0].still_to_do, "the snapshot is unchanged");
     }
 
     /// A one-off with objectives is outstanding until every one is ticked, not

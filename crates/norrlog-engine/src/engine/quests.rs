@@ -158,9 +158,11 @@ impl Engine {
         self.write_settings("questline-ticks.json", &all)
     }
 
-    /// Tasks and achievements.
+    /// Tasks and achievements, with what is still to do judged at
+    /// [`Engine::now`]: the newest line of any kind, and the time since it
+    /// while following live, so a weekly reset passes without a task line.
     pub fn task_report(&self) -> TaskReport {
-        self.quests.task_tracker().report()
+        self.quests.task_tracker().report_at(self.now())
     }
 
     /// Seed a task's objectives, and persist them.    ///

@@ -6,6 +6,11 @@
   bar reading carried over a level-up without marking it saved, and mark it
   once the save has gone through, so a failed save is tried again.
   `take_moved_xp_bar` is unchanged.
+- **Weekly tasks are judged at the engine's time.** `Engine::task_report`
+  decides whether a task is still to do at `Engine::now()` rather than at
+  the last task line, so a weekly reset passed with only other lines since
+  is seen. `TaskTracker::report_at(now)` is new; `report` keeps its
+  snapshot meaning.
 - **Settings files are private.** On Unix every settings file is written
   owner-only (0600), whatever the umask; before, the atomic save replaced
   a 0600 file with one the umask opened to everyone (0644).
