@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **AA recasts can come from outside the log.** `Engine::set_aa_recasts`
+  takes a class's AA recasts by name (Norrlog reads them from eqdb), and
+  the class panel times an AA from its first use with them, where before
+  it knew an AA's recast only once the game had said "You can use the
+  ability … again in" after a use. A recast learnt in play still wins.
+  `Engine::played_class` says which class the panel is for.
+
 ## 0.3.1 (2026-12-07)
 
 - **Coin and bestiary reports can say they cover only a load window.**

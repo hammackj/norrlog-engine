@@ -290,6 +290,9 @@ pub struct Cooldowns {
     /// unshortened figure. Per ability, not per timer: two abilities on one
     /// timer can have different recasts (Assault 30 s, Dagger-Throw 12 s).
     learnt: HashMap<String, i64>,
+    /// Recasts known before any use, by [`ability_key`]: an AA's, which the
+    /// spell file does not carry. See [`Cooldowns::set_known`].
+    known: HashMap<String, i64>,
 }
 
 /// How late a "ready" may still be announced.
@@ -322,6 +325,18 @@ impl Cooldowns {
         }
     }
 
+    /// Recasts known before any use, by ability name: the class's AAs, whose
+    /// recasts the server holds and the spell file does not. One is used
+    /// from an ability's first use; a recast learnt in play still wins, as
+    /// the character's rank may differ from the one the figure is for.
+    pub fn set_known(&mut self, recasts: HashMap<String, i64>) {
+        self.known = recasts
+            .into_iter()
+            .filter(|(_, r)| (1..=MAX_RECAST).contains(r))
+            .map(|(name, r)| (ability_key(&name), r))
+            .collect();
+    }
+
     /// The reuse timer `name` is on, when the spell file says.
     pub fn timer_of(&self, name: &str) -> Option<u32> {
         self.timers.get(&ability_key(name)).copied()
@@ -351,9 +366,11 @@ impl Cooldowns {
     /// You used `name` at `at`. `spell_recast` is the spell file's recast,
     /// when it has one.
     pub fn used(&mut self, at: i64, name: &str, spell_recast: Option<i64>) {
+        let key = ability_key(name);
         let recast = self
             .learnt
-            .get(&ability_key(name))
+            .get(&key)
+            .or_else(|| self.known.get(&key))
             .copied()
             .or(spell_recast.filter(|&r| r > 0));
         let t = self.track(name);
@@ -500,6 +517,27 @@ mod tests {
             }
         }
         assert!(for_class(Class::Wizard).is_none());
+    }
+
+    /// An AA's recast from eqdb times its first use; what the server then
+    /// says wins.
+    #[test]
+    fn a_known_recast_times_the_first_use() {
+        let mut c = Cooldowns::new();
+        c.set_known(HashMap::from([
+            ("Twisted Shank".to_string(), 90),
+            ("Nonsense".to_string(), 0),
+        ]));
+        // The AA's spell carries no recast; the known one is used.
+        c.used(0, "Twisted Shank", None);
+        assert_eq!(c.state("Twisted Shank", 30).ready_in, Some(60));
+        // The server says it is back sooner: learnt, and it wins.
+        c.reported(10, "Twisted Shank", 70);
+        c.used(200, "Twisted Shank", None);
+        assert_eq!(c.state("Twisted Shank", 200).recast, Some(80));
+        // A recast of 0 is not one.
+        c.used(0, "Nonsense", None);
+        assert_eq!(c.state("Nonsense", 0).recast, None);
     }
 
     /// With the spell file's timers, abilities on one timer share a track

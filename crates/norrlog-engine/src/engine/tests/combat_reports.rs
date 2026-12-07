@@ -822,6 +822,45 @@ fn the_bard_epic_is_timed_and_its_next_click_foreseen() {
     assert_eq!(bard.next_in, Some(48), "180 s after the cast");
 }
 
+/// An AA's recast from eqdb times its first use on the panel, for the
+/// class it was given for, from before or after that class is known.
+#[test]
+fn an_aa_recast_from_outside_times_its_first_use() {
+    use norrlog_core::class::Class;
+    let mut e = Engine::new("Tharn".to_string(), epic_db());
+    e.set_aa_recasts(Class::Rogue, [("Twisted Shank".to_string(), 90)].into());
+    e.set_aa_recasts(Class::Monk, [("Twisted Shank".to_string(), 5)].into());
+    feed(
+        &mut e,
+        &[
+            "[Thu Nov 26 18:27:00 2026] You have entered The Plane of Knowledge.",
+            "[Thu Nov 26 18:27:01 2026] [130 Rogue] Tharn (Wood Elf)",
+            "[Thu Nov 26 18:27:10 2026] You activate Twisted Shank.",
+        ],
+    );
+    assert_eq!(e.played_class(), Some(Class::Rogue));
+    let panel = e.snapshot(5).class_panel.expect("the rogue panel");
+    let shank = panel
+        .cooldowns
+        .iter()
+        .find(|c| c.state.name.starts_with("Twisted Shank"))
+        .expect("a Twisted Shank row");
+    assert_eq!(shank.state.recast, Some(90), "the rogue's, not the monk's");
+    // Given while the class is played: the next use takes it.
+    e.set_aa_recasts(Class::Rogue, [("Twisted Shank".to_string(), 60)].into());
+    feed(
+        &mut e,
+        &["[Thu Nov 26 18:30:00 2026] You activate Twisted Shank."],
+    );
+    let panel = e.snapshot(5).class_panel.unwrap();
+    let shank = panel
+        .cooldowns
+        .iter()
+        .find(|c| c.state.name.starts_with("Twisted Shank"))
+        .unwrap();
+    assert_eq!(shank.state.recast, Some(60));
+}
+
 /// A class with no module of its own still gets the epics, once one has
 /// been seen; until then there is no panel at all.
 #[test]

@@ -13,6 +13,10 @@ impl Engine {
             self.timers_for = class;
             let timers = class.map(|c| self.class_timers(c)).unwrap_or_default();
             self.cooldowns.set_timers(timers);
+            let known = class
+                .and_then(|c| self.aa_recasts.get(&c).cloned())
+                .unwrap_or_default();
+            self.cooldowns.set_known(known);
         }
         match &entry.event {
             Event::Activated {
@@ -97,6 +101,27 @@ impl Engine {
             .map(|s| s.duration_seconds(level))
             .max()
             .filter(|&d| d > 0)
+    }
+
+    /// The class the character is playing, as the class panel takes it:
+    /// what it last stated, failing that the strongest evidence.
+    pub fn played_class(&self) -> Option<norrlog_core::class::Class> {
+        self.active_class()
+    }
+
+    /// The recasts of `class`'s AAs, by name, in seconds: the server holds
+    /// them and the log says them only once an ability is pressed early, so
+    /// they come from outside (eqdb). They time an AA from its first use; a
+    /// recast learnt in play still wins.
+    pub fn set_aa_recasts(
+        &mut self,
+        class: norrlog_core::class::Class,
+        recasts: std::collections::HashMap<String, i64>,
+    ) {
+        if self.timers_for == Some(class) {
+            self.cooldowns.set_known(recasts.clone());
+        }
+        self.aa_recasts.insert(class, recasts);
     }
 
     /// The class the character is playing: what it last stated, failing

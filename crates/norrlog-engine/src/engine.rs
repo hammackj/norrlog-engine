@@ -585,6 +585,12 @@ pub struct Engine {
     cooldowns: norrlog_core::class_module::Cooldowns,
     /// The class whose reuse timers `cooldowns` was given.
     timers_for: Option<norrlog_core::class::Class>,
+    /// AA recasts by class, by ability name, from outside the log (eqdb).
+    /// See [`Engine::set_aa_recasts`].
+    aa_recasts: std::collections::HashMap<
+        norrlog_core::class::Class,
+        std::collections::HashMap<String, i64>,
+    >,
     melody: norrlog_core::class_module::Melody,
     /// Every class's module, and the classes whose module the player has
     /// switched off (`class-modules.json`).
@@ -869,6 +875,7 @@ impl Engine {
             actor_classes: Default::default(),
             cooldowns: Default::default(),
             timers_for: None,
+            aa_recasts: std::collections::HashMap::new(),
             melody: Default::default(),
             class_modules: norrlog_core::class_module::all(),
             class_modules_off: Default::default(),
