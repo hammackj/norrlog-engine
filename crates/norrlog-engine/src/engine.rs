@@ -1187,20 +1187,22 @@ impl Engine {
     /// leave private conversations out. Every other line is skipped
     /// unparsed, so this is quick even over a large log. Returns the number
     /// of tells.
+    ///
+    /// A tell is recognised by the same grammar a full parse uses
+    /// ([`norrlog_core::parser::Parser::parse_tell`]). Nothing is kept unless the whole of
+    /// `reader` is read: on a read failure the engine is left as it was, so
+    /// the same interval can simply be read again.
     pub fn read_tells(&mut self, reader: impl std::io::BufRead) -> std::io::Result<u64> {
-        let mut n = 0;
+        let mut tells = Vec::new();
         norrlog_core::lines::each_line(reader, |line| {
-            if !(line.contains(" tells you, '") || line.contains("] You told ")) {
-                return;
-            }
-            if let Some(entry) = self.parser.parse_line(line) {
-                if matches!(entry.event, Event::Tell { .. }) {
-                    self.on_tell(&entry);
-                    n += 1;
-                }
+            if let Some(entry) = self.parser.parse_tell(line) {
+                tells.push(entry);
             }
         })?;
-        Ok(n)
+        for entry in &tells {
+            self.on_tell(entry);
+        }
+        Ok(tells.len() as u64)
     }
 
     fn on_tell(&mut self, entry: &LogEntry) {

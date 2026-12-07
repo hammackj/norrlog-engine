@@ -3402,3 +3402,45 @@ fn a_drop_sold_or_transmuted_on_pickup_is_not_held() {
         "transmuted"
     );
 }
+
+/// `read_tells` counts what a full parse counts, two spaces after the
+/// timestamp included, and a read that fails part-way keeps nothing, so
+/// reading the interval again does not double what came before the failure.
+#[test]
+fn read_tells_agrees_with_a_full_parse_and_can_be_retried() {
+    let log = "[Mon Nov 16 12:00:00 2026] Orrin tells you, 'one'\n\
+               [Mon Nov 16 12:00:01 2026]  You told Orrin, 'two spaces'\n\
+               [Mon Nov 16 12:00:02 2026]  Mirela tells you, 'three'\n";
+    let mut full = engine();
+    full.push_reader(log.as_bytes()).unwrap();
+    let f = full.tell_report();
+    assert_eq!((f.total_received, f.total_sent), (2, 1));
+
+    let mut e = engine();
+    assert_eq!(e.read_tells(log.as_bytes()).unwrap(), 3);
+    let r = e.tell_report();
+    assert_eq!((r.total_received, r.total_sent), (2, 1));
+
+    /// The first two lines, then a read failure.
+    struct Broken<'a>(&'a [u8]);
+    impl std::io::Read for Broken<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(std::io::Error::other("disk gone"));
+            }
+            let n = self.0.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+    let cut = log.match_indices('\n').nth(1).unwrap().0 + 1;
+    let mut e = engine();
+    assert!(e
+        .read_tells(std::io::BufReader::new(Broken(&log.as_bytes()[..cut])))
+        .is_err());
+    assert_eq!(e.tell_report().total_received, 0, "nothing kept");
+    assert_eq!(e.read_tells(log.as_bytes()).unwrap(), 3);
+    let r = e.tell_report();
+    assert_eq!((r.total_received, r.total_sent), (2, 1));
+}

@@ -1514,3 +1514,23 @@ fn non_combat_verb_rejected_by_melee_rule() {
     let e = p().parse_body("Someone waits patiently for 5 points of damage.");
     assert!(matches!(e, Event::Unknown), "got {e:?}");
 }
+
+#[test]
+fn parse_tell_matches_parse_line() {
+    let p = Parser::new("Tharn");
+    for line in [
+        "[Mon Nov 16 12:00:00 2026] Orrin tells you, 'one'",
+        "[Mon Nov 16 12:00:01 2026]  You told Orrin, 'two spaces'",
+        "[Mon Nov 16 12:00:02 2026] You told Garrow, 'four'",
+        "[Mon Nov 16 12:00:03 2026] You slash a gnoll for 120 points of damage.",
+    ] {
+        let full = p
+            .parse_line(line)
+            .filter(|e| matches!(e.event, Event::Tell { .. }))
+            .map(|e| format!("{} {:?}", e.timestamp, e.event));
+        let tell = p
+            .parse_tell(line)
+            .map(|e| format!("{} {:?}", e.timestamp, e.event));
+        assert_eq!(tell, full, "{line}");
+    }
+}

@@ -35,6 +35,12 @@
 - **Settings files are private.** On Unix every settings file is written
   owner-only (0600), whatever the umask; before, the atomic save replaced
   a 0600 file with one the umask opened to everyone (0644).
+- **`read_tells` reads what a full parse reads, and can be retried.** It
+  recognised tells by a literal one-space delimiter after the timestamp,
+  so a tell a full parse counted could be missed; it now uses the new
+  `Parser::parse_tell`, the same split and grammar. A read failure part-way
+  keeps nothing, so the same interval can be read again without doubling
+  the tells before the failure.
 - **A drop sold or transmuted on pickup is not held.** The Sky report and
   the quest-line evidence used to count every looted item as in the bags.
   Now an auto-sold drop is looted but not held, a stored one (depot, hoard)

@@ -117,6 +117,23 @@ impl Parser {
         })
     }
 
+    /// Parse `line` only if it is a tell, sent or received: the same
+    /// timestamp split and grammar as [`Self::parse_line`], so the two never
+    /// disagree, with a cheap test of the body first so other lines are
+    /// passed over without running the rules.
+    pub fn parse_tell(&self, line: &str) -> Option<LogEntry> {
+        let (timestamp, body) = split_timestamp(line)?;
+        if !(body.starts_with("You told ") || body.contains(" tells you, '")) {
+            return None;
+        }
+        let event = self.parse_body(body);
+        matches!(event, Event::Tell { .. }).then(|| LogEntry {
+            timestamp,
+            event,
+            raw: line.to_string(),
+        })
+    }
+
     /// Classify the message portion of a line (timestamp already stripped).
     pub fn parse_body(&self, body: &str) -> Event {
         for idx in COMPILED.set.matches(body).into_iter() {
