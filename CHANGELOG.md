@@ -56,6 +56,14 @@
   quest-line estimate of what is held (without an inventory dump, or since
   the last one) is worked out the same way, where it used to net every
   move before stopping at zero.
+- **A zone's quest shopping list keeps every row for an item.** `needs_in`
+  sums rows by item and source as a quest report does, so two foraged and
+  three dropped gems in the same zone are two rows, and two quest lines
+  asking for the same item there add up. The top quest lines are gone
+  through together, so what is held counts once toward all of them, and a
+  quest line two of them include is asked for once. Before, the first row
+  for an item name hid every later one, whatever its source or quest.
+
 - **Quest alternatives use only what the one taken needs.** Each
   alternative ("any one of these") is now checked against the items there
   are before any of them, and only the one taken keeps the items it uses

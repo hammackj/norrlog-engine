@@ -741,6 +741,10 @@ struct Eval<'a> {
     /// The quest lines being expanded, outermost first: one that includes
     /// itself, directly or not, stops here instead of recursing forever.
     active: Vec<String>,
+    /// Across several quest lines at once ([`needs_in`]): each quest line
+    /// included, by id, and the top one it was first gone through under.
+    /// Another top one including it again does not ask for it again.
+    once: Option<HashMap<String, String>>,
     limits: Limits,
     /// Lines open on the way down from the top, and lines made so far.
     depth: usize,
@@ -979,6 +983,16 @@ impl Eval<'_> {
         self.line(p, pid, covered, quests)
     }
 
+    /// Whether quest line `id`, included here, is to be gone through: always,
+    /// unless [`Self::once`] has it from under another top quest line.
+    fn first_under_top(&mut self, id: &str) -> bool {
+        let top = self.active.get(1).cloned().unwrap_or_default();
+        match &mut self.once {
+            None => true,
+            Some(seen) => seen.entry(id.to_string()).or_insert(top.clone()) == &top,
+        }
+    }
+
     /// Whether the line budget is used up: every list of parts still open
     /// stops, whatever limit [`Self::over`] names.
     fn spent(&self) -> bool {
@@ -1213,6 +1227,7 @@ impl Eval<'_> {
             }
             !again
         });
+        let included = included.filter(|q| self.first_under_top(&q.id));
         if let Some(q) = included {
             let inc = &q.id;
             if s.label == *inc {
@@ -1528,7 +1543,13 @@ pub fn roots(all: &[Questline]) -> Vec<&Questline> {
     all.iter().filter(|q| !inc.contains(&q.id)).collect()
 }
 
-/// What is still to get in one zone, across every quest line.
+/// What is still to get in one zone, across every quest line of `game`.
+///
+/// Rows are summed as in a [`QuestlineReport`]: one per item and source, so
+/// the same item foraged and dropped there is two rows. The top quest lines
+/// ([`roots`]) are gone through together, so what is held counts once
+/// toward all of them, and a quest line two of them include is asked for
+/// once. Each top quest line has the line budget of [`Limits::DEFAULT`].
 pub fn needs_in(
     all: &[Questline],
     game: crate::game::Game,
@@ -1536,16 +1557,32 @@ pub fn needs_in(
     extra: &Extra,
     zone: &str,
 ) -> Vec<Need> {
-    let mut out: Vec<Need> = Vec::new();
-    for q in roots(all).into_iter().filter(|q| q.for_game(game)) {
-        for n in evaluate(q, all, ev, extra).needs {
-            let here = n.zone.as_deref().is_some_and(|z| found_in(z, zone));
-            if here && !out.iter().any(|m| item_key(&m.item) == item_key(&n.item)) {
-                out.push(n);
-            }
-        }
-    }
-    out
+    let tops: Vec<Node> = roots(all)
+        .into_iter()
+        .filter(|q| q.for_game(game))
+        .map(|q| Node {
+            include: Some(q.id.clone()),
+            ..Default::default()
+        })
+        .collect();
+    let limits = Limits {
+        depth: Limits::DEFAULT.depth + 1,
+        lines: Limits::DEFAULT.lines.saturating_mul(tops.len()),
+    };
+    let every = Questline {
+        id: String::new(),
+        name: String::new(),
+        about: String::new(),
+        source: String::new(),
+        games: Vec::new(),
+        parts: tops,
+    };
+    let (e, _) = walk(&every, all, ev, extra, limits, true);
+    sum_needs(
+        e.needs
+            .into_iter()
+            .filter(|n| n.zone.as_deref().is_some_and(|z| found_in(z, zone))),
+    )
 }
 
 /// Evaluate a quest line against what the log and the bags say.
@@ -1618,13 +1655,16 @@ fn sum_needs(raw: impl IntoIterator<Item = Need>) -> Vec<Need> {
     needs
 }
 
-fn evaluate_bounded(
-    q: &Questline,
+/// Go through `q`, leaving what was found in the [`Eval`] and the lines
+/// under a heading standing for `q`.
+fn walk<'a>(
+    q: &'a Questline,
     all: &[Questline],
-    ev: &Evidence,
-    extra: &Extra,
+    ev: &'a Evidence,
+    extra: &'a Extra,
     limits: Limits,
-) -> (QuestlineReport, Option<QuestlineError>) {
+    once: bool,
+) -> (Eval<'a>, LineState) {
     let mut e = Eval {
         ev,
         extra,
@@ -1636,6 +1676,7 @@ fn evaluate_bounded(
         needs: Vec::new(),
         ready: Vec::new(),
         active: vec![q.id.clone()],
+        once: once.then(HashMap::new),
         limits,
         depth: 0,
         lines: 0,
@@ -1643,6 +1684,17 @@ fn evaluate_bounded(
     };
     let mut top = LineState::default();
     e.parts(&q.parts, false, &q.id, false, all, &mut top);
+    (e, top)
+}
+
+fn evaluate_bounded(
+    q: &Questline,
+    all: &[Questline],
+    ev: &Evidence,
+    extra: &Extra,
+    limits: Limits,
+) -> (QuestlineReport, Option<QuestlineError>) {
+    let (e, top) = walk(q, all, ev, extra, limits, false);
     let (leaves_done, leaves) = leaves(false, &top.parts);
 
     let needs = sum_needs(e.needs);
@@ -2242,6 +2294,7 @@ mod tests {
             needs: Vec::new(),
             ready: Vec::new(),
             active: Vec::new(),
+            once: None,
             limits: Limits::DEFAULT,
             depth: 0,
             lines: 0,
@@ -2505,6 +2558,60 @@ mod tests {
             shipped_for(legends).is_empty(),
             "Legends has no Artisan's Prize"
         );
+    }
+
+    /// A zone's list keeps every requirement there: two lines for the same
+    /// item from different sources stay two rows, independent quest lines
+    /// asking for the same item add up, what is held counts once, and a
+    /// quest line included by two others is asked for once.
+    #[test]
+    fn a_zone_keeps_every_row_for_the_same_item() {
+        let gem = |get: &str, n: u32| {
+            format!(r#"{{ "item": "Opal", "count": {n}, "get": "{get}", "where": "Glade" }}"#)
+        };
+        let quest = |id: &str, parts: &[String]| {
+            q(&format!(
+                r#"{{ "id": "{id}", "name": "{id}", "about": "", "source": "", "parts": [{}] }}"#,
+                parts.join(",")
+            ))
+        };
+        let inc = |id: &str| format!(r#"{{ "include": "{id}" }}"#);
+        let mine = crate::game::Game::EverQuest;
+        let rows = |all: &[Questline], ev: &Evidence| {
+            let mut r: Vec<_> = needs_in(all, mine, ev, &Extra::default(), "Glade")
+                .into_iter()
+                .map(|n| (n.get.unwrap_or_default(), n.count, n.have))
+                .collect();
+            r.sort();
+            r
+        };
+
+        let one = [quest("gems", &[gem("forage", 2), gem("drop", 3)])];
+        let r = evaluate(&one[0], &one, &Evidence::default(), &Extra::default());
+        assert_eq!(r.needs.len(), 2);
+        assert_eq!(
+            rows(&one, &Evidence::default()),
+            [("drop".into(), 3, 0), ("forage".into(), 2, 0)]
+        );
+
+        let two = [
+            quest("first", &[gem("drop", 1)]),
+            quest("second", &[gem("drop", 2)]),
+        ];
+        assert_eq!(rows(&two, &Evidence::default()), [("drop".into(), 3, 0)]);
+        let mut ev = Evidence {
+            keep_all: true,
+            ..Default::default()
+        };
+        ev.on_got(0, "Opal", 1);
+        assert_eq!(rows(&two, &ev), [("drop".into(), 2, 0)]);
+
+        let shared = [
+            quest("first", &[inc("both"), gem("drop", 1)]),
+            quest("second", &[inc("both")]),
+            quest("both", &[gem("drop", 4)]),
+        ];
+        assert_eq!(rows(&shared, &Evidence::default()), [("drop".into(), 5, 0)]);
     }
 
     #[test]
