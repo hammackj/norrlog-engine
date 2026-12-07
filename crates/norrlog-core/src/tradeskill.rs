@@ -1047,6 +1047,49 @@ impl TradeskillTracker {
     }
 
     pub fn report(&self) -> TradeskillReport {
+        let skills = self.skills_by_level();
+        let crafts = self.crafts_by_attempts();
+        let components = self.components_by_use();
+        let costs = self.recipe_costs();
+        let prices = self.prices_by_unit();
+        // Per-combine price by recipe, so effort can be turned into spend
+        // wherever attempts are counted.
+        let unit: HashMap<String, (u64, CostBasis)> = costs
+            .iter()
+            .filter(|c| c.unit_copper > 0)
+            .map(|c| (c.item.to_lowercase(), (c.unit_copper, c.basis)))
+            .collect();
+
+        let segments = self.costed_segments(&unit);
+        let skill_costs = skill_costs(&crafts, &unit);
+
+        TradeskillReport {
+            game: crate::game::Game::Unknown,
+            skill_costs,
+            total_successes: crafts.iter().map(|c| c.successes).sum(),
+            total_failures: crafts.iter().map(|c| c.failures).sum(),
+            segments,
+            skills,
+            crafts,
+            components,
+            recipes_learned: self
+                .recipes
+                .iter()
+                .map(|r| LearnedRecipe {
+                    // The recipe name and the item it makes are the same string
+                    // in every line observed, so a recipe that has been
+                    // combined inherits that combine's attribution.
+                    skill: self.item_skill.get(&r.to_lowercase()).cloned(),
+                    recipe: r.clone(),
+                })
+                .collect(),
+            costs,
+            prices,
+        }
+    }
+
+    /// Skills, highest first.
+    fn skills_by_level(&self) -> Vec<SkillProgress> {
         let mut skills: Vec<SkillProgress> = self.skills.values().cloned().collect();
         // Every sort in this report is made total by a name, and none of
         // them were. The rows come out of HashMaps, so ties held whatever
@@ -1060,7 +1103,12 @@ impl TradeskillTracker {
                 .cmp(&a.current)
                 .then_with(|| a.skill.cmp(&b.skill))
         });
+        skills
+    }
 
+    /// Every item crafted, most attempted first, with attribution learned after
+    /// its first attempt filled in.
+    fn crafts_by_attempts(&self) -> Vec<CraftRecord> {
         let mut crafts: Vec<CraftRecord> = self
             .crafts
             .values()
@@ -1078,7 +1126,11 @@ impl TradeskillTracker {
                 .cmp(&a.attempts())
                 .then_with(|| a.item.cmp(&b.item))
         });
+        crafts
+    }
 
+    /// Components consumed, most used first, with the tradeskills each serves.
+    fn components_by_use(&self) -> Vec<ComponentUse> {
         // Which tradeskills each component serves, from the recipes seen
         // consuming it. A component whose recipes are all unattributed carries
         // no skill rather than a guessed one.
@@ -1107,7 +1159,12 @@ impl TradeskillTracker {
             })
             .collect();
         components.sort_by(|a, b| b.used.cmp(&a.used).then_with(|| a.item.cmp(&b.item)));
+        components
+    }
 
+    /// What a combine of each recipe costs: from the components seen consumed,
+    /// or, where the log is silent, from the recipe book. Dearest first.
+    fn recipe_costs(&self) -> Vec<RecipeCost> {
         let mut costs: Vec<RecipeCost> = self
             .consumed
             .iter()
@@ -1233,7 +1290,11 @@ impl TradeskillTracker {
                 .cmp(&a.unit_copper)
                 .then_with(|| a.item.cmp(&b.item))
         });
+        costs
+    }
 
+    /// What merchants charged for each item, dearest first.
+    fn prices_by_unit(&self) -> Vec<ItemPrice> {
         let mut prices: Vec<ItemPrice> = self
             .prices
             .iter()
@@ -1269,15 +1330,11 @@ impl TradeskillTracker {
                 .cmp(&a.unit_copper)
                 .then_with(|| a.item.cmp(&b.item))
         });
+        prices
+    }
 
-        // Per-combine price by recipe, so effort can be turned into spend
-        // wherever attempts are counted.
-        let unit: HashMap<String, (u64, CostBasis)> = costs
-            .iter()
-            .filter(|c| c.unit_copper > 0)
-            .map(|c| (c.item.to_lowercase(), (c.unit_copper, c.basis)))
-            .collect();
-
+    /// The stretches between skill-ups, each priced where its recipe is.
+    fn costed_segments(&self, unit: &HashMap<String, (u64, CostBasis)>) -> Vec<SkillSegment> {
         let mut segments: Vec<SkillSegment> = self
             .skills
             .iter()
@@ -1297,93 +1354,75 @@ impl TradeskillTracker {
                 }
             }
         }
-
-        // What each tradeskill cost. Built from the combine record rather
-        // than from the segments: a recipe worked long after the last
-        // skill-up still cost what it cost. Split by whether the recipe
-        // earned any skill-up, because "what it cost to raise" and "what
-        // this skill has cost you" are different questions: a potion made to
-        // use, never raising anything, is the second and not the first.
-        let mut by_skill: HashMap<String, SkillCost> = HashMap::new();
-        for c in &crafts {
-            let Some(skill) = c.skill.as_ref() else {
-                continue;
-            };
-            let attempts = c.attempts() as u64;
-            let priced = unit.get(&c.item.to_lowercase()).copied();
-            let unit_copper = priced.map(|(u, _)| u);
-            let spend = RecipeSpend {
-                item: c.item.clone(),
-                attempts,
-                successes: c.successes as u64,
-                unit_copper,
-                from_book: matches!(priced, Some((_, CostBasis::Recipe))),
-                copper: unit_copper.unwrap_or(0) * attempts,
-                skill_ups: c.skill_ups as u64,
-            };
-            let e = by_skill
-                .entry(skill.to_lowercase())
-                .or_insert_with(|| SkillCost {
-                    skill: skill.clone(),
-                    copper: 0,
-                    attempts: 0,
-                    priced_attempts: 0,
-                    book_priced_attempts: 0,
-                    raising_copper: 0,
-                    raising_attempts: 0,
-                    recipes: Vec::new(),
-                });
-            e.copper += spend.copper;
-            e.attempts += attempts;
-            if spend.skill_ups > 0 {
-                e.raising_copper += spend.copper;
-                e.raising_attempts += attempts;
-            }
-            if unit_copper.is_some() {
-                e.priced_attempts += attempts;
-            }
-            if spend.from_book {
-                e.book_priced_attempts += attempts;
-            }
-            e.recipes.push(spend);
-        }
-        let mut skill_costs: Vec<SkillCost> = by_skill.into_values().collect();
-        for s in &mut skill_costs {
-            s.recipes
-                .sort_by_key(|r| std::cmp::Reverse((r.copper, r.attempts)));
-        }
-        // Dearest to raise first; what went on recipes that raised nothing
-        // only breaks ties.
-        skill_costs.sort_by(|a, b| {
-            (b.raising_copper, b.copper)
-                .cmp(&(a.raising_copper, a.copper))
-                .then_with(|| a.skill.cmp(&b.skill))
-        });
-
-        TradeskillReport {
-            game: crate::game::Game::Unknown,
-            skill_costs,
-            total_successes: crafts.iter().map(|c| c.successes).sum(),
-            total_failures: crafts.iter().map(|c| c.failures).sum(),
-            segments,
-            skills,
-            crafts,
-            components,
-            recipes_learned: self
-                .recipes
-                .iter()
-                .map(|r| LearnedRecipe {
-                    // The recipe name and the item it makes are the same string
-                    // in every line observed, so a recipe that has been
-                    // combined inherits that combine's attribution.
-                    skill: self.item_skill.get(&r.to_lowercase()).cloned(),
-                    recipe: r.clone(),
-                })
-                .collect(),
-            costs,
-            prices,
-        }
+        segments
     }
+}
+
+/// What each tradeskill cost, from the crafts and the per-combine price of
+/// each recipe; dearest to raise first.
+fn skill_costs(crafts: &[CraftRecord], unit: &HashMap<String, (u64, CostBasis)>) -> Vec<SkillCost> {
+    // What each tradeskill cost. Built from the combine record rather
+    // than from the segments: a recipe worked long after the last
+    // skill-up still cost what it cost. Split by whether the recipe
+    // earned any skill-up, because "what it cost to raise" and "what
+    // this skill has cost you" are different questions: a potion made to
+    // use, never raising anything, is the second and not the first.
+    let mut by_skill: HashMap<String, SkillCost> = HashMap::new();
+    for c in crafts {
+        let Some(skill) = c.skill.as_ref() else {
+            continue;
+        };
+        let attempts = c.attempts() as u64;
+        let priced = unit.get(&c.item.to_lowercase()).copied();
+        let unit_copper = priced.map(|(u, _)| u);
+        let spend = RecipeSpend {
+            item: c.item.clone(),
+            attempts,
+            successes: c.successes as u64,
+            unit_copper,
+            from_book: matches!(priced, Some((_, CostBasis::Recipe))),
+            copper: unit_copper.unwrap_or(0) * attempts,
+            skill_ups: c.skill_ups as u64,
+        };
+        let e = by_skill
+            .entry(skill.to_lowercase())
+            .or_insert_with(|| SkillCost {
+                skill: skill.clone(),
+                copper: 0,
+                attempts: 0,
+                priced_attempts: 0,
+                book_priced_attempts: 0,
+                raising_copper: 0,
+                raising_attempts: 0,
+                recipes: Vec::new(),
+            });
+        e.copper += spend.copper;
+        e.attempts += attempts;
+        if spend.skill_ups > 0 {
+            e.raising_copper += spend.copper;
+            e.raising_attempts += attempts;
+        }
+        if unit_copper.is_some() {
+            e.priced_attempts += attempts;
+        }
+        if spend.from_book {
+            e.book_priced_attempts += attempts;
+        }
+        e.recipes.push(spend);
+    }
+    let mut skill_costs: Vec<SkillCost> = by_skill.into_values().collect();
+    for s in &mut skill_costs {
+        s.recipes
+            .sort_by_key(|r| std::cmp::Reverse((r.copper, r.attempts)));
+    }
+    // Dearest to raise first; what went on recipes that raised nothing
+    // only breaks ties.
+    skill_costs.sort_by(|a, b| {
+        (b.raising_copper, b.copper)
+            .cmp(&(a.raising_copper, a.copper))
+            .then_with(|| a.skill.cmp(&b.skill))
+    });
+    skill_costs
 }
 
 #[cfg(test)]
