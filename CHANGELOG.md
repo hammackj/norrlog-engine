@@ -88,6 +88,12 @@
   memory it was meant to bound were not; the error returned is still the
   first limit reached. Included quest lines are also gone through in place
   rather than copied whole first.
+- **A task step is not paired with a kill from the wrong side of a clock
+  change.** The kill that explains a task update, and the dialogue taken
+  into a task, were found by checking only how far back they were, so when
+  the log's time went backwards (a clock change, two logs joined) a kill an
+  hour earlier by the clock credited the step, and later dialogue was taken
+  in. Both ends of each window are checked now.
 - **`norrlog-report` counts loot and coin taken outside a fight.** Its
   whole-log totals summed only the fights' rows, and loot or corpse coin
   with no fight open (a corpse looted after the fight had closed, a chest)

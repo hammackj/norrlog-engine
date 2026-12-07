@@ -43,6 +43,16 @@ const STEP_KILL_WINDOW: i64 = 30;
 /// the task is finally handed out.
 const DIALOGUE_WINDOW: i64 = 300;
 
+/// Whether `later` is no earlier than `earlier` and at most `window`
+/// seconds after it. Both ends are checked: when the log's clock goes back,
+/// a line written earlier can carry the later time, and a one-sided
+/// `later - earlier <= window` takes a whole hour backwards for "within".
+fn within(earlier: i64, later: i64, window: i64) -> bool {
+    later
+        .checked_sub(earlier)
+        .is_some_and(|d| (0..=window).contains(&d))
+}
+
 /// A defined objective within a task.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskStepDef {
@@ -307,13 +317,14 @@ impl TaskTracker {
         //   22:36:43  Innoruuk, the Prince of Hate has been slain by ...
         // So a completion recorded moments ago may only now be explainable.
         // The same one-line inversion shows up in experience attribution.
+        //
+        // Every completion is looked at, not only the latest ones: a log whose
+        // clock went back (a clock change, two logs joined) is not in time
+        // order, so an update written before this kill can carry a later time.
         for rec in self.tasks.values_mut() {
             let steps = rec.steps.clone();
             for c in rec.completions.iter_mut().rev() {
-                if timestamp - c.at > STEP_KILL_WINDOW {
-                    break;
-                }
-                if c.step_index.is_some() {
+                if c.step_index.is_some() || !within(c.at, timestamp, STEP_KILL_WINDOW) {
                     continue;
                 }
                 // Only claim it when the kill matches an objective this task
@@ -389,7 +400,7 @@ impl TaskTracker {
         // Prefer a recent kill that matches a listed objective; fall back to
         // the most recent kill of any kind, which is still the best guess at
         // what the step was when the task is undefined.
-        let in_window = |t: &i64| timestamp - t <= STEP_KILL_WINDOW && *t <= timestamp;
+        let in_window = |t: &i64| within(*t, timestamp, STEP_KILL_WINDOW);
         let matched = self
             .recent_kills
             .iter()
@@ -433,7 +444,7 @@ impl TaskTracker {
     /// buffer: the buffer is only pruned when new dialogue arrives, so after a
     /// long silence it still holds lines far too old to be related.
     fn absorb_dialogue(rec: &mut TaskRecord, recent: &[DialogueLine], now: i64) {
-        for d in recent.iter().filter(|d| now - d.at <= DIALOGUE_WINDOW) {
+        for d in recent.iter().filter(|d| within(d.at, now, DIALOGUE_WINDOW)) {
             if !rec
                 .dialogue
                 .iter()
@@ -629,6 +640,65 @@ mod tests {
         let rec = &t.report().tasks[0];
         assert_eq!(rec.step_states(), vec![true, true]);
         assert!(!rec.still_to_do, "both objectives met");
+    }
+
+    /// A kill credits a step within 30 seconds either side of the update,
+    /// in whichever order the two lines come, and not a second more.
+    #[test]
+    fn a_kill_and_its_update_pair_up_to_the_window_in_either_order() {
+        let step = |kill_first: bool, gap: i64| {
+            let mut t = TaskTracker::new();
+            t.define(renouncing());
+            t.on_assigned(100, "Renouncing Your Faith");
+            if kill_first {
+                t.on_kill(1_000, "Cazic-Thule");
+                t.on_updated(1_000 + gap, "Renouncing Your Faith");
+            } else {
+                t.on_updated(1_000, "Renouncing Your Faith");
+                t.on_kill(1_000 + gap, "Cazic-Thule");
+            }
+            t.report().tasks[0].completions[0].step_index
+        };
+        for kill_first in [true, false] {
+            assert_eq!(step(kill_first, 0), Some(0), "{kill_first}");
+            assert_eq!(step(kill_first, STEP_KILL_WINDOW), Some(0), "{kill_first}");
+            assert_eq!(step(kill_first, STEP_KILL_WINDOW + 1), None, "{kill_first}");
+        }
+    }
+
+    /// The log's clock went back an hour between two lines. The kill is an
+    /// hour before the update by the clock, and credited it, because only
+    /// the upper end of the window was checked; the dialogue an hour after
+    /// the assignment was taken into it the same way.
+    #[test]
+    fn a_clock_going_back_an_hour_pairs_nothing() {
+        let mut t = TaskTracker::new();
+        t.define(renouncing());
+        t.on_updated(5_000, "Renouncing Your Faith");
+        t.on_kill(1_400, "Cazic-Thule");
+        let rec = &t.report().tasks[0];
+        assert_eq!(rec.completions[0].step_index, None);
+        assert_eq!(rec.completions[0].killed, None);
+
+        let mut t = TaskTracker::new();
+        t.define(renouncing());
+        t.on_kill(5_000, "Cazic-Thule");
+        t.on_updated(1_400, "Renouncing Your Faith");
+        assert_eq!(t.report().tasks[0].completions[0].killed, None);
+
+        let mut t = TaskTracker::new();
+        t.on_dialogue(5_000, "Priest of Doubt", "Will you [renounce] them?");
+        t.on_assigned(1_400, "Renouncing Your Faith");
+        assert!(t.report().tasks[0].dialogue.is_empty());
+        t.on_dialogue(1_500, "Priest of Doubt", "Go, then.");
+        t.on_updated(1_501, "Renouncing Your Faith");
+        let r = t.report();
+        let said: Vec<&str> = r.tasks[0]
+            .dialogue
+            .iter()
+            .map(|d| d.text.as_str())
+            .collect();
+        assert_eq!(said, ["Go, then."], "the line in the window still is");
     }
 
     fn renouncing() -> TaskDef {
