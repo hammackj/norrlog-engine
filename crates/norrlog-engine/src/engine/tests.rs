@@ -297,6 +297,58 @@ fn settled_totals_match_a_full_walk() {
     assert_eq!(snapshot_sums(&stale), want);
 }
 
+/// Each fight gives up its timeline once, as it leaves the most recent
+/// 25. Every push used to walk the whole older prefix again: 10,000 fights
+/// cost about fifty million visits.
+#[test]
+fn only_the_fight_leaving_the_window_is_trimmed() {
+    let mut e = engine();
+    feed(
+        &mut e,
+        &[
+            "[Tue Jul 28 14:00:00 2026] You slash a rat for 40 points of damage.",
+            "[Tue Jul 28 14:00:02 2026] You have slain a rat!",
+            "[Tue Jul 28 14:10:00 2026] You slash a bat for 40 points of damage.",
+        ],
+    );
+    let fight = e.encounters.first().cloned().expect("a closed fight");
+    assert!(fight.timeline_retained && !fight.timeline.is_empty());
+
+    let mut e = engine();
+    let n = 2_000;
+    super::dispatch::TIMELINE_VISITS.with(|v| v.set(0));
+    for _ in 0..n {
+        e.push_encounter(fight.clone());
+    }
+    let visits = super::dispatch::TIMELINE_VISITS.with(|v| v.get());
+    assert_eq!(
+        visits,
+        n - TIMELINE_ENCOUNTERS,
+        "one visit per fight leaving"
+    );
+
+    let check = |e: &Engine| {
+        let (old, recent) = e.encounters.split_at(n - TIMELINE_ENCOUNTERS);
+        assert!(old
+            .iter()
+            .all(|f| !f.timeline_retained && f.timeline.is_empty()));
+        assert!(recent
+            .iter()
+            .all(|f| f.timeline_retained && f.timeline.len() == fight.timeline.len()));
+    };
+    check(&e);
+
+    // A checkpoint that kept more (a longer window when written) is swept
+    // once when adopted.
+    let mut wide = round_trip(&e);
+    for f in &mut wide.encounters {
+        *f = fight.clone();
+    }
+    let mut resumed = engine();
+    resumed.adopt(wide);
+    check(&resumed);
+}
+
 fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next()

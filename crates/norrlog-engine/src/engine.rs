@@ -1047,6 +1047,7 @@ impl Engine {
         self.settled = FightSums::default();
         self.settled_count = 0;
         self.settle();
+        self.trim_timelines();
 
         self.events.clear();
         self.set_live(false);

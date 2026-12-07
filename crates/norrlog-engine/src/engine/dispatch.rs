@@ -449,19 +449,20 @@ impl Engine {
         self.note_line(&entry);
     }
 
-    /// Release the per-event timeline of all but the most recent fights.
-    ///
-    /// Every encounter in the log stays in memory, and a full log holds
-    /// thousands of them. Their summaries are small; a per-event list is not.
-    /// The fights whose timeline anyone opens are the recent ones, so older
-    /// fights keep their totals and give up their detail — and say so, rather
-    /// than presenting an empty timeline as a quiet fight.
     /// File a finished fight. The one before it can no longer change, so
     /// it joins the settled sums.
+    ///
+    /// The fight that has just fallen out of the most recent
+    /// [`TIMELINE_ENCOUNTERS`] gives up its timeline. Only that one: every
+    /// fight older than it gave up its own when it crossed the same line,
+    /// so walking the whole prefix again on every push (as this once did)
+    /// is quadratic in the length of the log for no change.
     pub(super) fn push_encounter(&mut self, done: Encounter) {
         self.encounters.push(done);
         self.settle();
-        self.trim_timelines();
+        if let Some(i) = self.encounters.len().checked_sub(TIMELINE_ENCOUNTERS + 1) {
+            release_timeline(&mut self.encounters[i]);
+        }
     }
 
     /// Bring [`Self::settled`] up to all but the newest fight, rebuilding
@@ -479,16 +480,21 @@ impl Engine {
         self.settled_count = upto;
     }
 
+    /// Release the per-event timeline of all but the most recent fights.
+    ///
+    /// Every encounter in the log stays in memory, and a full log holds
+    /// thousands of them. Their summaries are small; a per-event list is not.
+    /// The fights whose timeline anyone opens are the recent ones, so older
+    /// fights keep their totals and give up their detail — and say so, rather
+    /// than presenting an empty timeline as a quiet fight.
+    ///
+    /// A sweep of the whole list, run once when a checkpoint is adopted (one
+    /// written with a longer window would otherwise keep its extra
+    /// timelines for good); each new fight trims only the one it pushes out.
     pub(super) fn trim_timelines(&mut self) {
-        if self.encounters.len() <= TIMELINE_ENCOUNTERS {
-            return;
-        }
-        let cut = self.encounters.len() - TIMELINE_ENCOUNTERS;
+        let cut = self.encounters.len().saturating_sub(TIMELINE_ENCOUNTERS);
         for e in &mut self.encounters[..cut] {
-            if e.timeline_retained {
-                e.timeline = Vec::new();
-                e.timeline_retained = false;
-            }
+            release_timeline(e);
         }
     }
 
@@ -548,5 +554,21 @@ impl Engine {
         if let Some(levels) = self.resolver.db().class_levels_for_name(spell) {
             self.classes.observe_spell(timestamp, spell, &levels);
         }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many fights [`release_timeline`] has looked at on this thread.
+    pub(super) static TIMELINE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Drop one fight's timeline, if it still has one.
+fn release_timeline(e: &mut Encounter) {
+    #[cfg(test)]
+    TIMELINE_VISITS.with(|v| v.set(v.get() + 1));
+    if e.timeline_retained {
+        e.timeline = Vec::new();
+        e.timeline_retained = false;
     }
 }
