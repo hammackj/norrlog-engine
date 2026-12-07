@@ -56,6 +56,13 @@
   quest-line estimate of what is held (without an inventory dump, or since
   the last one) is worked out the same way, where it used to net every
   move before stopping at zero.
+- **The quest line budget holds after the depth limit.** `evaluate` and
+  `evaluate_within` stop going through a quest line once `Limits::lines`
+  lines are made, whichever limit was reached first. Before, a line cut
+  for depth kept the walk going past the line budget, so the work and
+  memory it was meant to bound were not; the error returned is still the
+  first limit reached. Included quest lines are also gone through in place
+  rather than copied whole first.
 
 ## 0.3.0 (2026-12-07)
 

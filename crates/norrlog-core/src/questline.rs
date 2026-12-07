@@ -777,6 +777,12 @@ impl Eval<'_> {
         n
     }
 
+    /// Whether the line budget is used up: every list of parts still open
+    /// stops, whatever limit [`Self::over`] names.
+    fn spent(&self) -> bool {
+        self.lines > self.limits.lines
+    }
+
     fn skill(&self, name: &str) -> Option<u32> {
         self.ev.skills.get(&skill_key(name)).copied()
     }
@@ -887,7 +893,7 @@ impl Eval<'_> {
             s.done = have >= need;
             s.status = why;
             let child_covered = covered || s.done;
-            self.parts(n, &id, child_covered, quests, &mut s);
+            self.parts(&n.parts, n.any, &id, child_covered, quests, &mut s);
             if !s.done && !n.parts.is_empty() {
                 s.ready = all_done(n.any, &s.parts)
                     && (n.make.is_some() || n.get.as_deref() == Some("quest"));
@@ -1013,15 +1019,11 @@ impl Eval<'_> {
             if s.link.is_none() {
                 s.link = Some(q.source.clone());
             }
-            let sub = Node {
-                parts: q.parts.clone(),
-                ..Default::default()
-            };
             self.active.push(q.id.clone());
-            self.parts(&sub, &id, finished, quests, &mut s);
+            self.parts(&q.parts, false, &id, finished, quests, &mut s);
             self.active.pop();
         } else {
-            self.parts(n, &id, finished, quests, &mut s);
+            self.parts(&n.parts, n.any, &id, finished, quests, &mut s);
         }
         let met = s.parts.iter().filter(|p| p.done).count() as u32;
         s.done = finished
@@ -1062,9 +1064,13 @@ impl Eval<'_> {
         s
     }
 
+    /// The lines under one heading, `parts` of a node whose `any` is given.
+    /// Borrowed, so an included quest line is gone through where it is
+    /// defined rather than copied first.
     fn parts(
         &mut self,
-        n: &Node,
+        parts: &[Node],
+        any: bool,
         id: &str,
         covered: bool,
         quests: &[Questline],
@@ -1072,7 +1078,7 @@ impl Eval<'_> {
     ) {
         let mut seen: HashMap<String, u32> = HashMap::new();
         let mut done_titles: HashSet<String> = HashSet::new();
-        for p in &n.parts {
+        for p in parts {
             let covered = covered || p.serves.as_ref().is_some_and(|t| done_titles.contains(t));
             let slug = slug(&p.label());
             let k = seen.entry(slug.clone()).or_default();
@@ -1087,13 +1093,14 @@ impl Eval<'_> {
                 done_titles.insert(t.clone());
             }
             s.parts.push(line);
-            // Past the size limit, the rest is not gone through either.
-            if matches!(self.over, Some(QuestlineError::TooLarge { .. })) {
+            // Past the size limit, the rest is not gone through either,
+            // whichever limit was reached first.
+            if self.spent() {
                 break;
             }
         }
         // Of alternatives, one done is enough: the rest stop being asked for.
-        if n.any && s.parts.iter().any(|p| p.done) {
+        if any && s.parts.iter().any(|p| p.done) {
             let gone: Vec<String> = s
                 .parts
                 .iter()
@@ -1394,12 +1401,8 @@ fn evaluate_bounded(
         lines: 0,
         over: None,
     };
-    let root = Node {
-        parts: q.parts.clone(),
-        ..Default::default()
-    };
     let mut top = LineState::default();
-    e.parts(&root, &q.id, false, all, &mut top);
+    e.parts(&q.parts, false, &q.id, false, all, &mut top);
     let (leaves_done, leaves) = leaves(false, &top.parts);
 
     // One row per item and source, summed.
@@ -1601,6 +1604,42 @@ mod tests {
                 limit: 13
             })
         );
+    }
+
+    /// Reaching the depth limit first must not switch off the line budget:
+    /// once the budget is spent every open list of parts stops, and the
+    /// error is still the first limit reached.
+    #[test]
+    fn the_line_budget_holds_after_the_depth_limit_is_reached() {
+        let mut all = chain(8);
+        let items: Vec<String> = (0..500)
+            .map(|i| format!(r#"{{ "item": "Pebble {i}" }}"#))
+            .collect();
+        all.push(q(&format!(
+            r#"{{ "id": "top", "name": "top", "about": "", "source": "",
+                "parts": [ {{ "include": "q0" }}, {{ "title": "Pebbles", "parts": [{}] }} ] }}"#,
+            items.join(",")
+        )));
+        let top = all.last().unwrap().clone();
+        let limits = Limits {
+            depth: 3,
+            lines: 20,
+        };
+        let ev = Evidence::default();
+        let x = Extra::default();
+        assert_eq!(
+            evaluate_within(&top, &all, &ev, &x, limits),
+            Err(QuestlineError::TooDeep {
+                quest: "top".into(),
+                limit: 3
+            })
+        );
+        let (r, _) = evaluate_bounded(&top, &all, &ev, &x, limits);
+        fn count(p: &[LineState]) -> usize {
+            p.iter().map(|l| 1 + count(&l.parts)).sum()
+        }
+        // The lines within the budget, and the one marking where it ran out.
+        assert_eq!(count(&r.parts), limits.lines + 1);
     }
 
     #[test]
