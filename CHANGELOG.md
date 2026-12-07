@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-07)
 
 - **The README's link to `ASSETS.md` works in the published crates.** Each
   crate's package now carries `ASSETS.md`, which says where the bundled

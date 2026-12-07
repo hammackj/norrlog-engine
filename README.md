@@ -66,7 +66,8 @@ what basis it is shipped.
 ## Stability
 
 Before 1.0 the API follows Norrlog's needs and may change between minor
-versions. The `CHANGELOG.md` says what changed.
+versions. The `CHANGELOG.md` says what changed. The version follows
+Norrlog's: Norrlog 0.3.0 is built with engine 0.3.0.
 
 ## Contributing
 

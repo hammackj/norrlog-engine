@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "norrlog-api"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "norrlog-core",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "norrlog-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "norrlog-engine"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "norrlog-api",
