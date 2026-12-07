@@ -179,7 +179,10 @@ pub enum Event {
     /// This stream fell behind and `count` events were dropped before it
     /// could be sent them. Whatever a client keeps from events may be
     /// missing some: read it again from the API.
-    Missed { count: u64 },
+    Missed {
+        /// How many events were dropped.
+        count: u64,
+    },
 }
 
 /// A pickup, as `/api/pickups` lists them and [`Event::Pickup`] announces them.
