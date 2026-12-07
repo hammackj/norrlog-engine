@@ -1377,6 +1377,7 @@ impl Engine {
 mod charm;
 mod class_panel;
 mod dispatch;
+mod events;
 mod experience;
 mod loot;
 mod marks;
