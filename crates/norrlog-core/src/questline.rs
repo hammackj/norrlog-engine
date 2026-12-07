@@ -729,6 +729,12 @@ struct Eval<'a> {
     /// The quest lines being expanded, outermost first: one that includes
     /// itself, directly or not, stops here instead of recursing forever.
     active: Vec<String>,
+    limits: Limits,
+    /// Lines open on the way down from the top, and lines made so far.
+    depth: usize,
+    lines: usize,
+    /// The first limit reached, if one was.
+    over: Option<QuestlineError>,
 }
 
 impl Eval<'_> {
@@ -771,7 +777,46 @@ impl Eval<'_> {
         self.ev.skills.get(&skill_key(name)).copied()
     }
 
+    /// One line and everything under it, within [`Self::limits`]: a line
+    /// past either is kept as a marker and not expanded, and the first
+    /// limit reached is noted in [`Self::over`].
     fn line(&mut self, n: &Node, id: String, covered: bool, quests: &[Questline]) -> LineState {
+        self.lines += 1;
+        let over = if self.depth >= self.limits.depth {
+            Some(QuestlineError::TooDeep {
+                quest: self.active[0].clone(),
+                limit: self.limits.depth,
+            })
+        } else if self.lines > self.limits.lines {
+            Some(QuestlineError::TooLarge {
+                quest: self.active[0].clone(),
+                limit: self.limits.lines,
+            })
+        } else {
+            None
+        };
+        if let Some(e) = over {
+            let status = match &e {
+                QuestlineError::TooDeep { .. } => "not shown: nested too deep",
+                _ => "not shown: the quest line is too large",
+            };
+            self.over.get_or_insert(e);
+            return LineState {
+                id,
+                label: n.label(),
+                count: n.count,
+                status: Some(status.into()),
+                leaves: 1,
+                ..Default::default()
+            };
+        }
+        self.depth += 1;
+        let s = self.expand(n, id, covered, quests);
+        self.depth -= 1;
+        s
+    }
+
+    fn expand(&mut self, n: &Node, id: String, covered: bool, quests: &[Questline]) -> LineState {
         let ticked = self.extra.ticked.contains(&id);
         let mut s = LineState {
             id: id.clone(),
@@ -1038,6 +1083,10 @@ impl Eval<'_> {
                 done_titles.insert(t.clone());
             }
             s.parts.push(line);
+            // Past the size limit, the rest is not gone through either.
+            if matches!(self.over, Some(QuestlineError::TooLarge { .. })) {
+                break;
+            }
         }
         // Of alternatives, one done is enough: the rest stop being asked for.
         if n.any && s.parts.iter().any(|p| p.done) {
@@ -1131,6 +1180,42 @@ pub enum QuestlineError {
     Missing { quest: String, include: String },
     /// These quest lines include each other in a ring, in this order.
     Cycle(Vec<String>),
+    /// Evaluating `quest` went deeper than `limit` lines, counting both
+    /// nested parts and includes ([`Limits::depth`]).
+    TooDeep { quest: String, limit: usize },
+    /// Evaluating `quest` made more than `limit` lines, every occurrence of
+    /// a shared include counted ([`Limits::lines`]).
+    TooLarge { quest: String, limit: usize },
+}
+
+/// How far [`evaluate_within`] goes before it stops expanding a quest line.
+///
+/// A catalogue that passes [`validate`] has no rings, but nothing bounds
+/// how deep its includes go or how often one is shared: a chain of
+/// thousands of lines, or a line including another twice at every level,
+/// would exhaust the stack or the memory evaluating it. The shipped quest
+/// lines are at most 13 deep and 1,400 lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Lines open at once from the top down: a part, an included quest
+    /// line's parts, and so on.
+    pub depth: usize,
+    /// Lines in the whole report, a shared include counted each time it is
+    /// expanded.
+    pub lines: usize,
+}
+
+impl Limits {
+    pub const DEFAULT: Limits = Limits {
+        depth: 64,
+        lines: 20_000,
+    };
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 impl std::fmt::Display for QuestlineError {
@@ -1145,6 +1230,12 @@ impl std::fmt::Display for QuestlineError {
             }
             QuestlineError::Cycle(ids) => {
                 write!(f, "quest lines include each other: {}", ids.join(" -> "))
+            }
+            QuestlineError::TooDeep { quest, limit } => {
+                write!(f, "{quest} nests more than {limit} lines deep")
+            }
+            QuestlineError::TooLarge { quest, limit } => {
+                write!(f, "{quest} expands to more than {limit} lines")
             }
         }
     }
@@ -1257,7 +1348,36 @@ pub fn needs_in(
 }
 
 /// Evaluate a quest line against what the log and the bags say.
+///
+/// Within [`Limits::DEFAULT`]: a line past them is shown as not evaluated
+/// rather than expanded. [`evaluate_within`] sets other limits and says
+/// when one was reached.
 pub fn evaluate(q: &Questline, all: &[Questline], ev: &Evidence, extra: &Extra) -> QuestlineReport {
+    evaluate_bounded(q, all, ev, extra, Limits::DEFAULT).0
+}
+
+/// [`evaluate`] within `limits`, or [`QuestlineError::TooDeep`] or
+/// [`QuestlineError::TooLarge`] for the first one reached.
+pub fn evaluate_within(
+    q: &Questline,
+    all: &[Questline],
+    ev: &Evidence,
+    extra: &Extra,
+    limits: Limits,
+) -> Result<QuestlineReport, QuestlineError> {
+    match evaluate_bounded(q, all, ev, extra, limits) {
+        (_, Some(e)) => Err(e),
+        (r, None) => Ok(r),
+    }
+}
+
+fn evaluate_bounded(
+    q: &Questline,
+    all: &[Questline],
+    ev: &Evidence,
+    extra: &Extra,
+    limits: Limits,
+) -> (QuestlineReport, Option<QuestlineError>) {
     let mut e = Eval {
         ev,
         extra,
@@ -1265,6 +1385,10 @@ pub fn evaluate(q: &Questline, all: &[Questline], ev: &Evidence, extra: &Extra) 
         needs: Vec::new(),
         ready: Vec::new(),
         active: vec![q.id.clone()],
+        limits,
+        depth: 0,
+        lines: 0,
+        over: None,
     };
     let root = Node {
         parts: q.parts.clone(),
@@ -1317,7 +1441,7 @@ pub fn evaluate(q: &Questline, all: &[Questline], ev: &Evidence, extra: &Extra) 
         .filter(|(k, _)| crate::tradeskill::is_tradeskill(&canonical_skill(k)))
         .map(|(k, v)| (canonical_skill(k), *v))
         .collect();
-    QuestlineReport {
+    let report = QuestlineReport {
         id: q.id.clone(),
         name: q.name.clone(),
         about: q.about.clone(),
@@ -1336,7 +1460,8 @@ pub fn evaluate(q: &Questline, all: &[Questline], ev: &Evidence, extra: &Extra) 
             .map(|(k, v)| (canonical_skill(k), *v))
             .collect(),
         achievements_read: extra.achievements_read,
-    }
+    };
+    (report, e.over)
 }
 
 #[cfg(test)]
@@ -1369,6 +1494,109 @@ mod tests {
             r#"{{ "id": "{id}", "name": "{id}", "about": "", "source": "", "parts": [{}] }}"#,
             parts.join(",")
         ))
+    }
+
+    /// A chain of `n` quest lines, each including the next.
+    fn chain(n: usize) -> Vec<Questline> {
+        (0..n)
+            .map(|i| {
+                let next = format!("q{}", i + 1);
+                let inc: &[&str] = if i + 1 < n { &[next.as_str()] } else { &[] };
+                line(&format!("q{i}"), inc)
+            })
+            .collect()
+    }
+
+    /// A long acyclic chain of includes, which `validate` accepts, must not
+    /// exhaust the stack: past the depth limit the line is marked, not
+    /// expanded.
+    #[test]
+    fn a_deep_chain_of_includes_is_cut_at_the_limit() {
+        let all = chain(20_000);
+        let r = evaluate(&all[0], &all, &Evidence::default(), &Extra::default());
+        let mut depth = 0;
+        let mut at = &r.parts;
+        while let Some(p) = at.first() {
+            depth += 1;
+            at = &p.parts;
+            if at.is_empty() {
+                assert!(p.status.as_deref().unwrap_or("").contains("too deep"));
+            }
+        }
+        assert_eq!(depth, Limits::DEFAULT.depth + 1);
+    }
+
+    /// The limits are where they say: a chain exactly as deep as the limit
+    /// is whole, one line deeper is refused with the quest named.
+    #[test]
+    fn evaluate_within_reports_the_depth_limit_at_its_boundary() {
+        let limits = Limits {
+            depth: 10,
+            lines: 1_000,
+        };
+        // A chain of n quest lines is n - 1 includes deep.
+        let all = chain(11);
+        assert!(evaluate_within(
+            &all[0],
+            &all,
+            &Evidence::default(),
+            &Extra::default(),
+            limits
+        )
+        .is_ok());
+        let all = chain(12);
+        assert_eq!(
+            evaluate_within(
+                &all[0],
+                &all,
+                &Evidence::default(),
+                &Extra::default(),
+                limits
+            ),
+            Err(QuestlineError::TooDeep {
+                quest: "q0".into(),
+                limit: 10
+            })
+        );
+    }
+
+    /// A quest line including another twice at every level is shallow and
+    /// acyclic but doubles at each level: 2^40 lines expanded in full.
+    #[test]
+    fn a_shared_subquest_is_bounded_by_the_line_limit() {
+        let n = 40;
+        let all: Vec<Questline> = (0..n)
+            .map(|i| {
+                let next = format!("q{}", i + 1);
+                let inc: &[&str] = if i + 1 < n {
+                    &[next.as_str(), next.as_str()]
+                } else {
+                    &[]
+                };
+                line(&format!("q{i}"), inc)
+            })
+            .collect();
+        assert_eq!(validate(&all), Ok(()));
+        let r = evaluate(&all[0], &all, &Evidence::default(), &Extra::default());
+        fn count(p: &[LineState]) -> usize {
+            p.iter().map(|l| 1 + count(&l.parts)).sum()
+        }
+        // The lines within the limit, and the one marking where it stopped.
+        assert_eq!(count(&r.parts), Limits::DEFAULT.lines + 1);
+
+        // Exactly at the limit is whole: 2 + 4 + ... + 2^k lines.
+        let small = |lines| Limits { depth: 64, lines };
+        let all = &all[n - 4..];
+        let ev = Evidence::default();
+        let x = Extra::default();
+        assert!(evaluate_within(&all[0], all, &ev, &x, small(2 + 4 + 8)).is_ok());
+        assert_eq!(
+            evaluate_within(&all[0], all, &ev, &x, small(2 + 4 + 8 - 1)),
+            Err(QuestlineError::TooLarge {
+                quest: format!("q{}", n - 4),
+                limit: 13
+            })
+        );
     }
 
     #[test]
@@ -1620,6 +1848,10 @@ mod tests {
             needs: Vec::new(),
             ready: Vec::new(),
             active: Vec::new(),
+            limits: Limits::DEFAULT,
+            depth: 0,
+            lines: 0,
+            over: None,
         };
         assert_eq!(e.available("celestial essence"), i64::MAX as u64);
     }

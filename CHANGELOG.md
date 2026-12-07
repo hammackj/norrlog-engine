@@ -35,6 +35,13 @@
 - **Settings files are private.** On Unix every settings file is written
   owner-only (0600), whatever the umask; before, the atomic save replaced
   a 0600 file with one the umask opened to everyone (0644).
+- **Quest-line evaluation is bounded.** `questline::evaluate` stops
+  expanding past `Limits::DEFAULT` (64 lines deep, 20,000 lines in all,
+  every occurrence of a shared include counted) and marks the line where
+  it stopped, so a deep or heavily shared custom catalogue can no longer
+  exhaust the stack or the memory. `evaluate_within` takes other `Limits`
+  and returns `QuestlineError::TooDeep` or `TooLarge` (new variants) when
+  one is reached.
 - **Loot quantities and coordinates are checked.** A loot line whose
   quantity is present but past `MAX_AMOUNT` (or unreadable) is no longer
   read as a loot of one, and a `/loc` coordinate that is not a finite
