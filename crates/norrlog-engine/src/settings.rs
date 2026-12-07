@@ -5,6 +5,13 @@
 //! leave the last good file where it was. Each write goes to a temporary
 //! file of its own beside the target, is flushed to disk, and is renamed
 //! over the target only once it is complete.
+//!
+//! The settings are private (they name the characters played with), so on
+//! Unix every file is written owner-only, 0600, whatever the umask: the
+//! temporary is created that way, and the rename makes it the file. A file
+//! someone opened up to more than its owner is closed again by the next
+//! save. Elsewhere a new file takes the directory's access rules, as any
+//! file made there would.
 
 use std::io::Write;
 use std::path::Path;
@@ -36,10 +43,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let written = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut f = private_options().create_new(true).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -48,6 +52,18 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+/// Options for writing a settings file: owner-only on Unix.
+pub(crate) fn private_options() -> std::fs::OpenOptions {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        o.mode(0o600);
+    }
+    o
 }
 
 /// A settings file's text; `None` when there is no such file yet. Any other
@@ -104,6 +120,33 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(left.is_empty(), "the temporary is removed");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Whatever the umask, a save leaves the file owner-only: a new one,
+    /// and one that was already 0600 (the rename installs the temporary's
+    /// inode, so its mode is what the file ends up with).
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let d = dir();
+        let fresh = d.join("fresh.json");
+        write_atomic(&fresh, b"one").unwrap();
+        assert_eq!(mode(&fresh), 0o600, "a new file");
+
+        let kept = d.join("kept.json");
+        std::fs::write(&kept, b"one").unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&kept, b"two").unwrap();
+        assert_eq!(mode(&kept), 0o600, "an existing private file");
+
+        let opened = d.join("opened.json");
+        std::fs::write(&opened, b"one").unwrap();
+        std::fs::set_permissions(&opened, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_atomic(&opened, b"two").unwrap();
+        assert_eq!(mode(&opened), 0o600, "closed again");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
