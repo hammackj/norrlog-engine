@@ -250,6 +250,12 @@ pub struct SkyTracker {
     giver_text: HashMap<String, Vec<GiverLine>>,
 }
 
+/// Add a parsed quantity to a count, saturating: a quantity too large for
+/// the count holds it at `u32::MAX` rather than wrapping or truncating.
+fn add(count: &mut u32, n: u64) {
+    *count = count.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
+}
+
 impl SkyTracker {
     pub fn new() -> Self {
         Self {
@@ -297,13 +303,16 @@ impl SkyTracker {
             return;
         }
         let e = self.boss_kills.entry(v).or_insert((0, 0));
-        e.0 += 1;
+        e.0 = e.0.saturating_add(1);
         e.1 = e.1.max(timestamp);
     }
 
     /// Note an item entering your inventory.
     pub fn on_loot(&mut self, item: &str, quantity: u64) {
-        *self.looted.entry(item_key(item)).or_insert(0) += quantity.max(1) as u32;
+        add(
+            self.looted.entry(item_key(item)).or_insert(0),
+            quantity.max(1),
+        );
     }
 
     /// Note an item looted, and what became of it on pickup.
@@ -335,7 +344,7 @@ impl SkyTracker {
 
     fn on_loot_gone(&mut self, item: &str, n: u64) {
         self.on_loot(item, n);
-        *self.gone.entry(item_key(item)).or_insert(0) += n as u32;
+        add(self.gone.entry(item_key(item)).or_insert(0), n);
     }
 
     /// Note an item offered to an NPC.
@@ -380,7 +389,7 @@ impl SkyTracker {
             return;
         }
         for (item, qty) in &offered {
-            *self.turned_in.entry(item.clone()).or_insert(0) += *qty as u32;
+            add(self.turned_in.entry(item.clone()).or_insert(0), *qty);
         }
 
         let names: std::collections::BTreeSet<&str> =
@@ -394,7 +403,7 @@ impl SkyTracker {
         if let Some(d) = matched {
             let name = d.name.clone();
             let e = self.completions.entry(name.clone()).or_insert((0, 0));
-            e.0 += 1;
+            e.0 = e.0.saturating_add(1);
             e.1 = timestamp;
             let ts = self.turn_in_times.entry(name).or_default();
             if !ts.contains(&timestamp) {
@@ -1100,6 +1109,26 @@ mod tests {
         t.clear_offers();
         t.on_trade_complete(5000, "Strandar Pinemist");
         assert_eq!(t.turned_in.get("wind rune izah"), None);
+    }
+
+    /// A quantity too large for the count holds it at the top rather than
+    /// truncating: 2^40 as a u32 is zero.
+    #[test]
+    fn a_huge_quantity_saturates_the_count() {
+        let mut t = SkyTracker::new();
+        t.on_loot("Wind Rune Izah", crate::parser::MAX_AMOUNT);
+        t.on_loot("Wind Rune Izah", crate::parser::MAX_AMOUNT);
+        t.on_offer("Strandar Pinemist", "Wind Rune Izah", 1);
+        t.on_trade_complete(5000, "Strandar Pinemist");
+        let r = t.report(&[]);
+        let rune = r
+            .quests
+            .iter()
+            .flat_map(|q| q.items.iter())
+            .find(|i| i.name == "Wind Rune Izah")
+            .unwrap();
+        assert_eq!(rune.looted, u32::MAX);
+        assert_eq!(rune.held, u32::MAX - 1);
     }
 
     /// Handing a rune to another class's NPC is not your completion.

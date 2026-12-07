@@ -35,6 +35,13 @@
 - **Settings files are private.** On Unix every settings file is written
   owner-only (0600), whatever the umask; before, the atomic save replaced
   a 0600 file with one the umask opened to everyone (0644).
+- **Loot quantities and coordinates are checked.** A loot line whose
+  quantity is present but past `MAX_AMOUNT` (or unreadable) is no longer
+  read as a loot of one, and a `/loc` coordinate that is not a finite
+  number is no longer read as 0.0: either line is left to the rules after
+  it, as any other bad amount is. The Sky tracker's counts saturate at
+  `u32::MAX` instead of truncating a large quantity, and the quest-line
+  evidence's counts and moves saturate instead of wrapping.
 - **`read_tells` reads what a full parse reads, and can be retried.** It
   recognised tells by a literal one-space delimiter after the timestamp,
   so a tell a full parse counted could be missed; it now uses the new

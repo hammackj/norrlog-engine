@@ -344,6 +344,17 @@ fn given_to_you(msg: &str) -> Option<(&str, u64)> {
 }
 
 /// An item's name as counted: lowercased, without a `+N` grade.
+/// Add a quantity to a count, saturating rather than wrapping.
+fn add(count: &mut u64, n: u64) {
+    *count = count.saturating_add(n);
+}
+
+/// A quantity as a move in or out of the bags, held at `i64::MAX` rather
+/// than wrapping negative.
+fn signed(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
 pub fn item_key(name: &str) -> String {
     crate::drops::split_grade(name).0.trim().to_lowercase()
 }
@@ -409,8 +420,8 @@ impl Evidence {
     }
 
     pub fn on_got(&mut self, at: i64, item: &str, n: u64) {
-        if let Some(k) = self.moved(at, item, n as i64) {
-            *self.got.entry(k).or_default() += n;
+        if let Some(k) = self.moved(at, item, signed(n)) {
+            add(self.got.entry(k).or_default(), n);
         }
     }
 
@@ -440,7 +451,7 @@ impl Evidence {
     /// Got, and out of the bags again at once.
     fn on_got_gone(&mut self, at: i64, item: &str, n: u64) {
         self.on_got(at, item, n);
-        self.moved(at, item, -(n as i64));
+        self.moved(at, item, -signed(n));
     }
 
     /// A combine made it. A combine also hands back its tools with the same
@@ -461,8 +472,8 @@ impl Evidence {
     }
 
     pub fn on_used(&mut self, at: i64, item: &str, n: u64) {
-        if let Some(k) = self.moved(at, item, -(n as i64)) {
-            *self.used.entry(k).or_default() += n;
+        if let Some(k) = self.moved(at, item, -signed(n)) {
+            add(self.used.entry(k).or_default(), n);
         }
     }
 
@@ -496,8 +507,8 @@ impl Evidence {
             offered.clear();
         }
         for (item, n) in offered {
-            if let Some(k) = self.moved(at, &item, -(n as i64)) {
-                *self.gave.entry(k).or_default() += n;
+            if let Some(k) = self.moved(at, &item, -signed(n)) {
+                add(self.gave.entry(k).or_default(), n);
             }
         }
     }
@@ -739,14 +750,18 @@ impl Eval<'_> {
         let n = match &self.extra.held {
             Some(h) => {
                 let since = self.extra.held_at.unwrap_or(i64::MAX);
-                let after: i64 = moves
+                let after = moves
                     .iter()
                     .filter(|(t, _)| *t > since)
-                    .map(|(_, d)| d)
-                    .sum();
-                (h.get(k).copied().unwrap_or(0) as i64 + after).max(0) as u64
+                    .fold(0i64, |a, (_, d)| a.saturating_add(*d));
+                signed(h.get(k).copied().unwrap_or(0))
+                    .saturating_add(after)
+                    .max(0) as u64
             }
-            None => moves.iter().map(|(_, d)| d).sum::<i64>().max(0) as u64,
+            None => moves
+                .iter()
+                .fold(0i64, |a, (_, d)| a.saturating_add(*d))
+                .max(0) as u64,
         };
         self.pool.insert(k.to_string(), n);
         n
@@ -1586,6 +1601,27 @@ mod tests {
         assert_eq!(net(&ev, "celestial essence"), 3, "kept 2 and stored 1");
         assert_eq!(ev.got["earring of the solstice"], 1);
         assert_eq!(net(&ev, "earring of the solstice"), 1);
+    }
+
+    /// Quantities too large for a move saturate; they never wrap negative.
+    #[test]
+    fn a_huge_quantity_never_reads_as_none_held() {
+        let mut ev = Evidence {
+            keep_all: true,
+            ..Default::default()
+        };
+        ev.on_got(0, "Celestial Essence", u64::MAX);
+        ev.on_got(1, "Celestial Essence", u64::MAX);
+        assert_eq!(ev.got["celestial essence"], u64::MAX);
+        let mut e = Eval {
+            ev: &ev,
+            extra: &Extra::default(),
+            pool: HashMap::new(),
+            needs: Vec::new(),
+            ready: Vec::new(),
+            active: Vec::new(),
+        };
+        assert_eq!(e.available("celestial essence"), i64::MAX as u64);
     }
 
     #[test]

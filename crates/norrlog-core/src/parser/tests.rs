@@ -1534,3 +1534,56 @@ fn parse_tell_matches_parse_line() {
         assert_eq!(tell, full, "{line}");
     }
 }
+
+/// A loot quantity is checked like any other amount: one when the line has
+/// none, the number up to `MAX_AMOUNT`, and past it not a loot at all rather
+/// than a loot of one.
+#[test]
+fn a_loot_quantity_past_the_cap_is_not_a_loot_of_one() {
+    let qty = |line: &str| match p().parse_body(line) {
+        Event::Loot { quantity, .. } | Event::LootLeft { quantity, .. } => Some(quantity),
+        _ => None,
+    };
+    let forms = [
+        "--You have looted {} Bone Chip from a gnoll's corpse.--",
+        "--You left {} Bone Chip on a gnoll.--",
+        "You looted {} Bone Chip from a gnoll's corpse and sold it for 2 silver.",
+        "You looted {} Bone Chip from a gnoll's corpse and stored it in your tradeskill depot.",
+        "You looted {} Bone Chip from a gnoll's corpse to create a Bone Charm",
+        "You looted {} Bone Chip from a gnoll's corpse.",
+    ];
+    for f in forms {
+        assert_eq!(qty(&f.replace("{} ", "a ")), Some(1), "{f}");
+        assert_eq!(
+            qty(&f.replace("{}", &MAX_AMOUNT.to_string())),
+            Some(MAX_AMOUNT),
+            "{f}"
+        );
+        for big in [
+            (MAX_AMOUNT + 1).to_string(),
+            "99999999999999999999999".to_string(),
+        ] {
+            assert_eq!(qty(&f.replace("{}", &big)), None, "{f} {big}");
+        }
+    }
+}
+
+/// A coordinate that is not a number is not a location at the origin.
+#[test]
+fn a_location_that_is_not_a_number_is_not_the_origin() {
+    match p().parse_body("Your Location is -120.50, 3.25, 0.00") {
+        Event::Location { x, y, z } => assert_eq!((x, y, z), (-120.5, 3.25, 0.0)),
+        other => panic!("{other:?}"),
+    }
+    let huge = "9".repeat(400);
+    for line in [
+        "Your Location is 1.2.3, 4.00, 5.00".to_string(),
+        "Your Location is ., 4.00, 5.00".to_string(),
+        format!("Your Location is {huge}, 4.00, 5.00"),
+    ] {
+        assert!(
+            !matches!(p().parse_body(&line), Event::Location { .. }),
+            "{line}"
+        );
+    }
+}

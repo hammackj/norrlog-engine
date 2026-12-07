@@ -227,24 +227,24 @@ impl Parser {
         match id {
             RuleId::LootLeft => Event::LootLeft {
                 item: c.g("item").unwrap_or_default().to_string(),
-                quantity: c.g("qty").and_then(|q| q.trim().parse().ok()).unwrap_or(1),
+                quantity: c.count_or("qty", 1),
                 source: c.g("corpse").map(|c| self.actor(c)),
             },
             RuleId::LootMarked | RuleId::LootPlain => Event::Loot {
                 item: c.g("item").unwrap_or_default().to_string(),
-                quantity: c.g("qty").and_then(|q| q.trim().parse().ok()).unwrap_or(1),
+                quantity: c.count_or("qty", 1),
                 source: c.g("corpse").map(|c| self.actor(c)),
                 disposition: LootDisposition::Kept,
             },
             RuleId::LootSold => Event::Loot {
                 item: c.g("item").unwrap_or_default().to_string(),
-                quantity: c.g("qty").and_then(|q| q.trim().parse().ok()).unwrap_or(1),
+                quantity: c.count_or("qty", 1),
                 source: c.g("corpse").map(|c| self.actor(c)),
                 disposition: LootDisposition::Sold(Coin::parse(c.g("coin").unwrap_or_default())),
             },
             RuleId::LootStored => Event::Loot {
                 item: c.g("item").unwrap_or_default().to_string(),
-                quantity: c.g("qty").and_then(|q| q.trim().parse().ok()).unwrap_or(1),
+                quantity: c.count_or("qty", 1),
                 source: c.g("corpse").map(|c| self.actor(c)),
                 disposition: LootDisposition::Stored {
                     destination: c.g("dest").unwrap_or_default().to_string(),
@@ -252,7 +252,7 @@ impl Parser {
             },
             RuleId::LootTransmute => Event::Loot {
                 item: c.g("item").unwrap_or_default().to_string(),
-                quantity: c.g("qty").and_then(|q| q.trim().parse().ok()).unwrap_or(1),
+                quantity: c.count_or("qty", 1),
                 source: c.g("corpse").map(|c| self.actor(c)),
                 disposition: LootDisposition::Transmuted {
                     into: c.g("into").unwrap_or_default().to_string(),
@@ -517,9 +517,9 @@ impl Parser {
                 credited: c.g("who").unwrap_or_default().to_string(),
             },
             RuleId::Location => Event::Location {
-                x: c.g("x").and_then(|s| s.parse().ok()).unwrap_or(0.0),
-                y: c.g("y").and_then(|s| s.parse().ok()).unwrap_or(0.0),
-                z: c.g("z").and_then(|s| s.parse().ok()).unwrap_or(0.0),
+                x: c.coord("x"),
+                y: c.coord("y"),
+                z: c.coord("z"),
             },
             RuleId::FactionAdjusted => Event::Faction {
                 faction: c.g("faction").unwrap_or_default().to_string(),
@@ -627,6 +627,34 @@ impl Caps<'_> {
                     0
                 }
             },
+        }
+    }
+
+    /// A count the line may leave out: `absent` when the capture did not
+    /// take part, and checked as [`Self::num`] is when it did. A number that
+    /// is there but unusable marks the line bad rather than reading as
+    /// `absent`.
+    fn count_or(&self, n: &str, absent: u64) -> u64 {
+        match self.g(n) {
+            None => absent,
+            Some(_) => self.num(n),
+        }
+    }
+
+    /// A coordinate: a finite decimal, or the line is bad. The rule's
+    /// `[\d.]+` admits "1.2.3" and a run of digits too long for an `f64`,
+    /// and reading either as 0.0 would put you at the origin.
+    fn coord(&self, n: &str) -> f64 {
+        match self
+            .g(n)
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+        {
+            Some(v) => v,
+            None => {
+                self.bad.set(true);
+                0.0
+            }
         }
     }
 
