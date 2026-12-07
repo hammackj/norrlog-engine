@@ -9,6 +9,67 @@ impl Engine {
         // entry, as a feed reports it: there is nothing for it to be a gap
         // from.
         let record_gap = (self.last_timestamp > 0).then(|| entry.timestamp - self.last_timestamp);
+        self.advance_clock(&entry);
+
+        // Grants waiting for an explanation that is not coming.
+        //
+        // A grant is followed by its `Welcome to level N!` in the same second.
+        // Once the clock has moved past that, no level-up is going to claim
+        // them and they are filed as what they are: spells handed over
+        // without a level being gained, which is what a change of invocation
+        // does -- 24 at once, every spell the new classes already qualify for.
+        self.file_overdue_grants(&entry);
+
+        // A `/alt list` dump has no end marker; it simply stops and ordinary
+        // lines resume. Any non-dump line therefore closes the run so its
+        // ranks can be merged.
+        self.close_ability_dump(&entry);
+
+        self.roster.observe(&entry.event);
+        self.observe_cooldowns(&entry);
+
+        // Someone else's cast, or a heal naming its spell, says which of the
+        // spells sharing a landing message is the one that just landed.
+        self.note_others_casts(&entry);
+
+        // A tick of your own heal over time or dot: still running on them.
+        self.note_own_ticks(&entry);
+
+        self.apply_event(&entry, record_gap);
+
+        // The record's collectors, on exactly the terms a feed gives them: the
+        // zone as announced, and the fight as it stood *before* this line is
+        // pushed. Before the push matters — a death is judged against the
+        // encounter that was open when it was written, and pushing first
+        // closes the fight and turns "did you fight this" into no.
+        self.feed_collectors(&entry, record_gap);
+
+        if let Some(done) = self.tracker.push(&entry) {
+            self.close_fight(done, record_gap);
+        }
+
+        // Loot picked up after its fight closed. This runs *after* the tracker
+        // sees the line, because the tracker closes a stale encounter lazily on
+        // the next event — checking beforehand would still see it as open and
+        // the loot would be lost from the per-fight view.
+        self.attach_late_loot(&entry);
+
+        // Coin picked up after its fight closed, on the same grace as the loot
+        // above. This used to be a rare case, because a fight stayed open long
+        // after its last corpse hit the floor; now that the killing blow ends
+        // it, the coin off that corpse nearly always arrives to a closed
+        // encounter, and the tracker's own arm would silently drop it.
+        self.attach_late_coin(&entry);
+
+        // Alerts see the line *after* the trackers have digested it, so a rule
+        // and the panels can never disagree about whether something happened.
+        // Conclusions no single line states — a charm coming loose, a raid
+        // target dying — are raised as signals from the arms above.
+        self.note_line(&entry);
+    }
+
+    /// Sessions, time played and the clock, moved on to this line.
+    fn advance_clock(&mut self, entry: &LogEntry) {
         // A session starts at a logon, which the client states outright; see
         // the `LoggedOn` arm below. Until one has been seen the log may have
         // begun mid-session, so fall back to inferring a boundary from a long
@@ -37,14 +98,10 @@ impl Engine {
         if self.live {
             self.calibrate_clock(true);
         }
+    }
 
-        // Grants waiting for an explanation that is not coming.
-        //
-        // A grant is followed by its `Welcome to level N!` in the same second.
-        // Once the clock has moved past that, no level-up is going to claim
-        // them and they are filed as what they are: spells handed over
-        // without a level being gained, which is what a change of invocation
-        // does -- 24 at once, every spell the new classes already qualify for.
+    /// File the grants no level-up has claimed in time.
+    fn file_overdue_grants(&mut self, entry: &LogEntry) {
         if entry.timestamp
             > self
                 .pending_grants
@@ -53,10 +110,10 @@ impl Engine {
         {
             self.file_grants(entry.timestamp, 0);
         }
+    }
 
-        // A `/alt list` dump has no end marker; it simply stops and ordinary
-        // lines resume. Any non-dump line therefore closes the run so its
-        // ranks can be merged.
+    /// Close a `/alt list` dump on any line that is not part of one.
+    fn close_ability_dump(&mut self, entry: &LogEntry) {
         if !matches!(
             entry.event,
             Event::AbilityListEntry { .. }
@@ -65,12 +122,10 @@ impl Engine {
         ) {
             self.aa.on_other();
         }
+    }
 
-        self.roster.observe(&entry.event);
-        self.observe_cooldowns(&entry);
-
-        // Someone else's cast, or a heal naming its spell, says which of the
-        // spells sharing a landing message is the one that just landed.
+    /// Note which spell sharing a landing message someone else just cast.
+    fn note_others_casts(&mut self, entry: &LogEntry) {
         match &entry.event {
             Event::CastStart { source, spell, .. } if !source.is_you() => {
                 self.resolver.note_cast_by_other(entry.timestamp, spell);
@@ -89,8 +144,10 @@ impl Engine {
             }
             _ => {}
         }
+    }
 
-        // A tick of your own heal over time or dot: still running on them.
+    /// Note a tick of your own heal or dot on someone else.
+    fn note_own_ticks(&mut self, entry: &LogEntry) {
         match &entry.event {
             Event::Heal {
                 source,
@@ -115,7 +172,58 @@ impl Engine {
             }
             _ => {}
         }
+    }
 
+    /// Route the line to the state its family updates.
+    fn apply_event(&mut self, entry: &LogEntry, record_gap: Option<i64>) {
+        match &entry.event {
+            Event::Activated { .. }
+            | Event::CastStart { .. }
+            | Event::SpellbookChange { .. }
+            | Event::EffectWoreOffTarget { .. }
+            | Event::Resisted { .. }
+            | Event::CharmImmune
+            | Event::EffectLandedOnTarget { .. }
+            | Event::Damage { .. }
+            | Event::ItemProc { .. }
+            | Event::Emote { .. }
+            | Event::System { .. } => self.on_spell_line(entry),
+            Event::SkillUp { .. }
+            | Event::LoggedOn
+            | Event::SpellSetLoaded { .. }
+            | Event::AbilityListEntry { .. }
+            | Event::AbilityListDescription { .. }
+            | Event::AbilityListCost { .. }
+            | Event::AchievementEarned { .. }
+            | Event::ChannelRoster { .. }
+            | Event::WhoEntry { .. }
+            | Event::StanceChanged { .. }
+            | Event::LevelUp { .. }
+            | Event::Experience { .. }
+            | Event::AbilityPointsGained { .. }
+            | Event::AbilityPointsSpent { .. }
+            | Event::Death { .. }
+            | Event::ZoneChange { .. } => self.on_character_line(entry, record_gap),
+            Event::Chat { .. }
+            | Event::ItemGranted { .. }
+            | Event::TaskAssigned { .. }
+            | Event::TaskUpdated { .. }
+            | Event::ReplayTimer { .. }
+            | Event::Tell { .. }
+            | Event::TradeOffer { .. }
+            | Event::TradeComplete { .. }
+            | Event::Faction { .. } => self.on_world_line(entry),
+            Event::CoinLoot { .. }
+            | Event::MerchantSale { .. }
+            | Event::LootLeft { .. }
+            | Event::Loot { .. } => self.on_loot_line(entry),
+            Event::Unknown => self.on_unparsed(entry),
+            _ => {}
+        }
+    }
+
+    /// Casts, landings, fades, resists and charms, and what your procs did.
+    fn on_spell_line(&mut self, entry: &LogEntry) {
         match &entry.event {
             // A discipline or an AA is activated, not cast, but names what is
             // about to land just the same: several of a monk's discs share
@@ -126,7 +234,7 @@ impl Engine {
             } => {
                 self.resolver.note_cast(entry.timestamp, ability);
             }
-            Event::CastStart { source, .. } if source.is_you() => self.on_own_cast(&entry),
+            Event::CastStart { source, .. } if source.is_you() => self.on_own_cast(entry),
             Event::SpellbookChange { spell, change }
                 if !matches!(change, SpellbookChangeKind::Forgotten) =>
             {
@@ -138,25 +246,7 @@ impl Engine {
                     self.pending_grants.push((entry.timestamp, spell.clone()));
                 }
             }
-            // Tradeskill lines go to `trades`, with the record's collectors.
-            Event::SkillUp { skill, .. } => self.classes.observe_skill(entry.timestamp, skill),
-            Event::Chat { .. } => self.on_chat_line(&entry),
-            Event::ItemGranted { item } => self.lockouts.on_item_granted(entry.timestamp, item),
-            Event::TaskAssigned { task } => {
-                self.lockouts.on_task_assigned(entry.timestamp, task);
-            }
-            Event::TaskUpdated { task } => {
-                self.lockouts.on_task_updated(entry.timestamp, task);
-            }
-            Event::ReplayTimer {
-                task,
-                remaining,
-                set,
-            } => {
-                self.replays
-                    .on_timer(entry.timestamp, task, *remaining, *set);
-            }
-            Event::EffectWoreOffTarget { .. } => self.on_wore_off_target(&entry),
+            Event::EffectWoreOffTarget { .. } => self.on_wore_off_target(entry),
             Event::Resisted { target, spell } => {
                 // Only charm resists reach the overlay. Everything resists
                 // everything constantly; the whole value of the panel is that
@@ -188,26 +278,6 @@ impl Engine {
                     self.tracker.set_charmed(entry.timestamp, target, true);
                 }
             }
-            Event::LoggedOn => {
-                self.begin_session(entry.timestamp);
-                self.seen_logon = true;
-                self.npcs.clear_offers();
-                // Buff timers stood still while you were logged out.
-                if let Some(gap) = record_gap {
-                    self.resolver.pause(gap);
-                }
-            }
-            Event::Tell { .. } => self.on_tell(&entry),
-            Event::TradeOffer {
-                item,
-                quantity,
-                npc,
-            } => {
-                self.npcs.on_offer(npc, item, *quantity);
-            }
-            Event::TradeComplete { npc } => {
-                self.npcs.on_trade_complete(entry.timestamp, npc);
-            }
             // What it says about the creature reaches the bestiary through
             // `combat`, which keeps people out of it.
             Event::Damage {
@@ -225,10 +295,46 @@ impl Engine {
                     }
                 }
             }
-            Event::Faction {
-                faction,
-                adjustment: Some(adj),
-            } => self.npcs.on_faction(entry.timestamp, faction, *adj),
+            Event::ItemProc { item, effect } => {
+                self.procs.on_item_proc(entry.timestamp, item, effect);
+            }
+            // A handful of landing phrases are recognised as emotes — a dot
+            // landing writes "a pledge familiar staggers." — so they never
+            // reach the `Unknown` arm below where the rest are read.
+            Event::Emote { actor, text } => {
+                let who = actor.display(&self.player);
+                let phrase = format!(" {text}.");
+                self.note_effect_landed(entry.timestamp, &who, &phrase);
+            }
+            // A few spells land with a line shaped like a notice: a monk's
+            // "You have entered the Drunken Monkey stance adequately." is
+            // read as one so that it does not end the fight as a zone would,
+            // and is still the stance taking hold.
+            Event::System { text } => {
+                if self.resolver.is_fade_of_active(text) {
+                    self.resolver.resolve_fade(entry.timestamp, text);
+                } else if self.resolver.db().is_landing_text(text) {
+                    self.resolver.resolve_landing(entry.timestamp, text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Your sessions, class, abilities, experience, deaths and zone.
+    fn on_character_line(&mut self, entry: &LogEntry, record_gap: Option<i64>) {
+        match &entry.event {
+            // Tradeskill lines go to `trades`, with the record's collectors.
+            Event::SkillUp { skill, .. } => self.classes.observe_skill(entry.timestamp, skill),
+            Event::LoggedOn => {
+                self.begin_session(entry.timestamp);
+                self.seen_logon = true;
+                self.npcs.clear_offers();
+                // Buff timers stood still while you were logged out.
+                if let Some(gap) = record_gap {
+                    self.resolver.pause(gap);
+                }
+            }
             Event::SpellSetLoaded { name } => {
                 self.classes.observe_spell_set(entry.timestamp, name);
                 // An invocation swap changes what you are, so a fight either
@@ -268,16 +374,13 @@ impl Engine {
                     self.on_class_stated(entry.timestamp);
                 }
             }
-            Event::WhoEntry { .. } => self.on_who_entry(&entry),
-            Event::ItemProc { item, effect } => {
-                self.procs.on_item_proc(entry.timestamp, item, effect);
-            }
+            Event::WhoEntry { .. } => self.on_who_entry(entry),
             Event::StanceChanged { stance } => {
                 // Mid-fight it is a decision worth seeing against the damage
                 // either side of it.
                 self.tracker.note_mark(entry.timestamp, "stance", stance);
             }
-            Event::LevelUp { .. } => self.on_ding(&entry),
+            Event::LevelUp { .. } => self.on_ding(entry),
             Event::Experience { percent, bonus } => {
                 self.xp_unclaimed = Some(entry.timestamp);
                 self.exp.on_experience(entry.timestamp, *percent, *bonus);
@@ -291,6 +394,64 @@ impl Engine {
                     }
                 }
             }
+            Event::AbilityPointsGained { points, unspent } => {
+                self.exp
+                    .on_ability_points(entry.timestamp, *points, *unspent)
+            }
+            Event::AbilityPointsSpent {
+                ability,
+                rank,
+                cost,
+            } => self
+                .exp
+                .on_ability_spent(entry.timestamp, ability, *rank, *cost),
+            Event::Death { .. } => self.on_death(entry),
+            Event::ZoneChange { .. } => self.on_zone_change(entry),
+            _ => {}
+        }
+    }
+
+    /// Chat, tells, tasks, trades with NPCs and faction.
+    fn on_world_line(&mut self, entry: &LogEntry) {
+        match &entry.event {
+            Event::Chat { .. } => self.on_chat_line(entry),
+            Event::ItemGranted { item } => self.lockouts.on_item_granted(entry.timestamp, item),
+            Event::TaskAssigned { task } => {
+                self.lockouts.on_task_assigned(entry.timestamp, task);
+            }
+            Event::TaskUpdated { task } => {
+                self.lockouts.on_task_updated(entry.timestamp, task);
+            }
+            Event::ReplayTimer {
+                task,
+                remaining,
+                set,
+            } => {
+                self.replays
+                    .on_timer(entry.timestamp, task, *remaining, *set);
+            }
+            Event::Tell { .. } => self.on_tell(entry),
+            Event::TradeOffer {
+                item,
+                quantity,
+                npc,
+            } => {
+                self.npcs.on_offer(npc, item, *quantity);
+            }
+            Event::TradeComplete { npc } => {
+                self.npcs.on_trade_complete(entry.timestamp, npc);
+            }
+            Event::Faction {
+                faction,
+                adjustment: Some(adj),
+            } => self.npcs.on_faction(entry.timestamp, faction, *adj),
+            _ => {}
+        }
+    }
+
+    /// Loot, coin and what was left on a corpse.
+    fn on_loot_line(&mut self, entry: &LogEntry) {
+        match &entry.event {
             Event::CoinLoot { coin } => self.coin_from_corpses += coin.as_copper(),
             // Selling to a vendor is income just like an auto-sale.
             Event::MerchantSale { coin, .. } => self.coin_from_sales += coin.as_copper(),
@@ -311,59 +472,52 @@ impl Engine {
                     });
                 }
             }
-            Event::Loot { .. } => self.on_looted(&entry),
-            Event::AbilityPointsGained { points, unspent } => {
-                self.exp
-                    .on_ability_points(entry.timestamp, *points, *unspent)
-            }
-            Event::AbilityPointsSpent {
-                ability,
-                rank,
-                cost,
-            } => self
-                .exp
-                .on_ability_spent(entry.timestamp, ability, *rank, *cost),
-            Event::Death { .. } => self.on_death(&entry),
-            Event::ZoneChange { .. } => self.on_zone_change(&entry),
-            // A handful of landing phrases are recognised as emotes — a dot
-            // landing writes "a pledge familiar staggers." — so they never
-            // reach the `Unknown` arm below where the rest are read.
-            Event::Emote { actor, text } => {
-                let who = actor.display(&self.player);
-                let phrase = format!(" {text}.");
-                self.note_effect_landed(entry.timestamp, &who, &phrase);
-            }
-            Event::Unknown => self.on_unparsed(&entry),
-            // A few spells land with a line shaped like a notice: a monk's
-            // "You have entered the Drunken Monkey stance adequately." is
-            // read as one so that it does not end the fight as a zone would,
-            // and is still the stance taking hold.
-            Event::System { text } => {
-                if self.resolver.is_fade_of_active(text) {
-                    self.resolver.resolve_fade(entry.timestamp, text);
-                } else if self.resolver.db().is_landing_text(text) {
-                    self.resolver.resolve_landing(entry.timestamp, text);
-                }
-            }
+            Event::Loot { .. } => self.on_looted(entry),
             _ => {}
         }
+    }
 
-        // The record's collectors, on exactly the terms a feed gives them: the
-        // zone as announced, and the fight as it stood *before* this line is
-        // pushed. Before the push matters — a death is judged against the
-        // encounter that was open when it was written, and pushing first
-        // closes the fight and turns "did you fight this" into no.
+    /// The record's collectors, given the line and the fight before it.
+    fn feed_collectors(&mut self, entry: &LogEntry, record_gap: Option<i64>) {
+        let game = self.combat.drop_tracker().game();
+        let Engine {
+            record,
+            trades,
+            quests,
+            combat,
+            tracker,
+            player,
+            feed_zone,
+            paid_death,
+            ..
+        } = self;
+        let cx = Context {
+            player,
+            game,
+            zone: feed_zone.as_deref(),
+            gap: record_gap,
+            encounter: tracker.current(),
+            paid: std::mem::take(paid_death),
+        };
+        record.on_entry(entry, &cx);
+        trades.on_entry(entry, &cx);
+        quests.on_entry(entry, &cx);
+        combat.on_entry(entry, &cx);
+    }
+
+    /// Tell the record a fight has closed, then file it.
+    fn close_fight(&mut self, done: Encounter, record_gap: Option<i64>) {
+        // A fresh context, for the same reason the feed builds one: the
+        // borrow in `feed_collectors` held the encounter that has just
+        // closed, and what an observer wants here is the state the next line
+        // is read against.
         {
             let game = self.combat.drop_tracker().game();
             let Engine {
                 record,
-                trades,
-                quests,
-                combat,
                 tracker,
                 player,
                 feed_zone,
-                paid_death,
                 ..
             } = self;
             let cx = Context {
@@ -372,45 +526,15 @@ impl Engine {
                 zone: feed_zone.as_deref(),
                 gap: record_gap,
                 encounter: tracker.current(),
-                paid: std::mem::take(paid_death),
+                paid: false,
             };
-            record.on_entry(&entry, &cx);
-            trades.on_entry(&entry, &cx);
-            quests.on_entry(&entry, &cx);
-            combat.on_entry(&entry, &cx);
+            record.on_encounter_end(&done, &cx);
         }
+        self.push_encounter(done);
+    }
 
-        if let Some(done) = self.tracker.push(&entry) {
-            // A fresh context, for the same reason the feed builds one: the
-            // borrow above held the encounter that has just closed, and what
-            // an observer wants here is the state the next line is read
-            // against.
-            {
-                let game = self.combat.drop_tracker().game();
-                let Engine {
-                    record,
-                    tracker,
-                    player,
-                    feed_zone,
-                    ..
-                } = self;
-                let cx = Context {
-                    player,
-                    game,
-                    zone: feed_zone.as_deref(),
-                    gap: record_gap,
-                    encounter: tracker.current(),
-                    paid: false,
-                };
-                record.on_encounter_end(&done, &cx);
-            }
-            self.push_encounter(done);
-        }
-
-        // Loot picked up after its fight closed. This runs *after* the tracker
-        // sees the line, because the tracker closes a stale encounter lazily on
-        // the next event — checking beforehand would still see it as open and
-        // the loot would be lost from the per-fight view.
+    /// Attach loot picked up just after its fight closed.
+    fn attach_late_loot(&mut self, entry: &LogEntry) {
         if matches!(entry.event, Event::Loot { .. }) && self.tracker.current().is_none() {
             if let Some(rec) = self.all_loot.last().cloned() {
                 if let Some(last) = self.encounters.last_mut() {
@@ -426,12 +550,10 @@ impl Engine {
                 }
             }
         }
+    }
 
-        // Coin picked up after its fight closed, on the same grace as the loot
-        // above. This used to be a rare case, because a fight stayed open long
-        // after its last corpse hit the floor; now that the killing blow ends
-        // it, the coin off that corpse nearly always arrives to a closed
-        // encounter, and the tracker's own arm would silently drop it.
+    /// Attach coin picked up just after its fight closed.
+    fn attach_late_coin(&mut self, entry: &LogEntry) {
         if let Event::CoinLoot { coin } = &entry.event {
             if self.tracker.current().is_none() {
                 if let Some(last) = self.encounters.last_mut() {
@@ -441,12 +563,6 @@ impl Engine {
                 }
             }
         }
-
-        // Alerts see the line *after* the trackers have digested it, so a rule
-        // and the panels can never disagree about whether something happened.
-        // Conclusions no single line states — a charm coming loose, a raid
-        // target dying — are raised as signals from the arms above.
-        self.note_line(&entry);
     }
 
     /// File a finished fight. The one before it can no longer change, so

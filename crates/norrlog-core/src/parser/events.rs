@@ -7,6 +7,48 @@ impl Parser {
     /// The event for a combat rule: damage, misses, heals, deaths, resists, stuns and what lands on or wears off a target.
     pub(super) fn combat_event(&self, id: RuleId, c: &Caps) -> Event {
         match id {
+            RuleId::SpellDamage
+            | RuleId::DotTickYours
+            | RuleId::DotTickOther
+            | RuleId::DotTickUnattributed
+            | RuleId::DamageShieldYours
+            | RuleId::DamageShieldOther
+            | RuleId::NonMeleeGeneric => self.spell_damage_event(id, c),
+            RuleId::MeleeYou
+            | RuleId::MeleeOther
+            | RuleId::MissYou
+            | RuleId::MissOther
+            | RuleId::AbsorbBlow
+            | RuleId::AbsorbThorns
+            | RuleId::Avoided
+            | RuleId::AvoidedByYou => self.melee_event(id, c),
+            RuleId::HealSelf
+            | RuleId::HealOther
+            | RuleId::SlainByYou
+            | RuleId::SlainByOther
+            | RuleId::YouWereSlain => self.heal_or_death_event(id, c),
+            RuleId::ResistedYours
+            | RuleId::ResistedGeneric
+            | RuleId::ResistedOthers
+            | RuleId::ResistedByYou
+            | RuleId::Stunned
+            | RuleId::StunEnded
+            | RuleId::StunAvoided
+            | RuleId::PetAttack
+            | RuleId::PetLeader
+            | RuleId::CharmImmune
+            | RuleId::TargetUnaffected
+            | RuleId::EffectLandedOnTarget
+            | RuleId::EffectWoreOffTarget
+            | RuleId::PetEffectWoreOff
+            | RuleId::ItemProc => self.effect_event(id, c),
+            _ => unreachable!("{id:?} is not a combat rule"),
+        }
+    }
+
+    /// Damage from spells, damage over time and damage shields.
+    fn spell_damage_event(&self, id: RuleId, c: &Caps) -> Event {
+        match id {
             RuleId::SpellDamage => Event::Damage {
                 source: self.actor(c.g("src").unwrap_or_default()),
                 target: self.actor(c.g("tgt").unwrap_or_default()),
@@ -93,6 +135,13 @@ impl Parser {
                     flags: Flags::default(),
                 }
             }
+            _ => unreachable!("{id:?} is not a spell damage rule"),
+        }
+    }
+
+    /// Melee: hits, misses, absorbed blows and avoided swings.
+    fn melee_event(&self, id: RuleId, c: &Caps) -> Event {
+        match id {
             RuleId::MeleeYou => Event::Damage {
                 source: Actor::You,
                 target: self.actor(c.g("tgt").unwrap_or_default()),
@@ -127,6 +176,25 @@ impl Parser {
                 source: self.actor(c.g("src").unwrap_or_default()),
                 target: self.actor(c.g("tgt").unwrap_or_default()),
             },
+            RuleId::Avoided => Event::Avoided {
+                source: self.actor(c.g("src").unwrap_or_default()),
+                target: self.actor(c.g("tgt").unwrap_or_default()),
+                how: normalise_avoidance(c.g("how").unwrap_or_default()),
+                flags: Flags::parse(c.g("flags")),
+            },
+            RuleId::AvoidedByYou => Event::Avoided {
+                source: Actor::You,
+                target: self.actor(c.g("tgt").unwrap_or_default()),
+                how: normalise_avoidance(c.g("how").unwrap_or_default()),
+                flags: Flags::parse(c.g("flags")),
+            },
+            _ => unreachable!("{id:?} is not a melee rule"),
+        }
+    }
+
+    /// Heals and deaths.
+    fn heal_or_death_event(&self, id: RuleId, c: &Caps) -> Event {
+        match id {
             RuleId::HealSelf => {
                 let src = self.actor(c.g("src").unwrap_or_default());
                 Event::Heal {
@@ -160,18 +228,13 @@ impl Parser {
                 victim: Actor::You,
                 killer: Some(self.actor(c.g("killer").unwrap_or_default())),
             },
-            RuleId::Avoided => Event::Avoided {
-                source: self.actor(c.g("src").unwrap_or_default()),
-                target: self.actor(c.g("tgt").unwrap_or_default()),
-                how: normalise_avoidance(c.g("how").unwrap_or_default()),
-                flags: Flags::parse(c.g("flags")),
-            },
-            RuleId::AvoidedByYou => Event::Avoided {
-                source: Actor::You,
-                target: self.actor(c.g("tgt").unwrap_or_default()),
-                how: normalise_avoidance(c.g("how").unwrap_or_default()),
-                flags: Flags::parse(c.g("flags")),
-            },
+            _ => unreachable!("{id:?} is not a heal or death rule"),
+        }
+    }
+
+    /// Resists, stuns, pet orders and what lands on or wears off a target.
+    fn effect_event(&self, id: RuleId, c: &Caps) -> Event {
+        match id {
             RuleId::ResistedYours => Event::Resisted {
                 target: self.actor(c.g("tgt").unwrap_or_default()),
                 spell: c.g("spell").unwrap_or_default().to_string(),
@@ -218,7 +281,7 @@ impl Parser {
                 item: c.g("item").unwrap_or_default().to_string(),
                 effect: c.g("effect").unwrap_or_default().to_string(),
             },
-            _ => unreachable!("{id:?} is not a combat rule"),
+            _ => unreachable!("{id:?} is not an effect rule"),
         }
     }
 
