@@ -239,6 +239,18 @@ pub struct XpBar {
     pub counted: f64,
 }
 
+/// A bar reading refused because a percentage in it is NaN or infinite.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NonFiniteXpBar(pub f64);
+
+impl std::fmt::Display for NonFiniteXpBar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is not a reading of the experience bar", self.0)
+    }
+}
+
+impl std::error::Error for NonFiniteXpBar {}
+
 /// Everything the UI needs, as of the last processed line.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Snapshot {

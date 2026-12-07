@@ -67,6 +67,12 @@
   offered to that NPC. `SkyTracker::on_offer`, `questline::Evidence::on_offer`
   and `NpcTracker::on_offer` take the NPC first;
   `Evidence::on_trade_complete` takes it too. Each has a new `clear_offers`.
+- **A NaN or infinite experience bar reading is refused.**
+  `Engine::set_xp_bar` now returns `Result<Option<XpBar>, NonFiniteXpBar>`
+  and `Engine::restore_xp_bar` returns `Result<(), NonFiniteXpBar>`; a
+  non-finite percentage is an error and leaves the current reading as it
+  was. Before, a NaN was stored and the checkpoint written with it could
+  not be read back.
 - **Out-of-range item counts are refused.** A stat or other tooltip count
   past the `i64` range (for instance `9223372036854775808`) is an error
   when an `ItemFacts` is read, instead of being saturated to `i64::MAX`.

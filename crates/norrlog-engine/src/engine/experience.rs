@@ -79,7 +79,12 @@ impl Engine {
     /// knows keeps one pairing one row across a roll.
     /// Set what the experience bar shows now, or clear it with `None`.
     /// Returns what was recorded, for the caller to save.
-    pub fn set_xp_bar(&mut self, stated: Option<f64>) -> Option<XpBar> {
+    ///
+    /// A NaN or infinite reading is refused and nothing changes.
+    pub fn set_xp_bar(&mut self, stated: Option<f64>) -> Result<Option<XpBar>, NonFiniteXpBar> {
+        if let Some(bad) = stated.filter(|s| !s.is_finite()) {
+            return Err(NonFiniteXpBar(bad));
+        }
         self.xp_ding = None;
         self.xp_bar_moved = false;
         self.xp_bar = stated.map(|stated| XpBar {
@@ -87,7 +92,7 @@ impl Engine {
             stated: stated.clamp(0., 100.),
             counted: self.exp.current_percent(),
         });
-        self.xp_bar
+        Ok(self.xp_bar)
     }
 
     /// Move the bar reading on to `level`, standing at `stated` with the
@@ -134,8 +139,18 @@ impl Engine {
     }
 
     /// A bar reading saved earlier, as [`Engine::set_xp_bar`] recorded it.
-    pub fn restore_xp_bar(&mut self, bar: XpBar) {
+    ///
+    /// A reading with a NaN or infinite percentage is refused and nothing
+    /// changes.
+    pub fn restore_xp_bar(&mut self, bar: XpBar) -> Result<(), NonFiniteXpBar> {
+        if !bar.stated.is_finite() {
+            return Err(NonFiniteXpBar(bar.stated));
+        }
+        if !bar.counted.is_finite() {
+            return Err(NonFiniteXpBar(bar.counted));
+        }
         self.xp_bar = Some(bar);
+        Ok(())
     }
 
     /// Whether the bar reading is about the level now in progress. A level

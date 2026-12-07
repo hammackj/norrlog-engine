@@ -2664,7 +2664,7 @@ fn the_xp_bar_reading_carries_the_count_until_the_level_changes() {
     };
     assert_eq!(pct(&e), (1.5, false));
 
-    let bar = e.set_xp_bar(Some(40.)).unwrap();
+    let bar = e.set_xp_bar(Some(40.)).unwrap().unwrap();
     assert_eq!((bar.level, bar.counted), (42, 1.5));
     assert_eq!(pct(&e), (40., true));
     e.push_line("[Tue Jul 28 14:02:00 2026] You gain experience! (2.250%)");
@@ -2675,9 +2675,47 @@ fn the_xp_bar_reading_carries_the_count_until_the_level_changes() {
     e.push_line("[Tue Jul 28 14:04:00 2026] You gain experience! (0.500%)");
     assert_eq!(pct(&e), (0.5, true), "a new level goes on from zero");
 
-    e.set_xp_bar(Some(10.));
-    e.set_xp_bar(None);
+    e.set_xp_bar(Some(10.)).unwrap();
+    e.set_xp_bar(None).unwrap();
     assert_eq!(pct(&e), (0.5, false), "cleared");
+}
+
+/// A NaN clamps to NaN, and was stored: the checkpoint then wrote it as
+/// `null` and could not be read back. Both ways in refuse it now, and leave
+/// the reading already there alone.
+#[test]
+fn a_non_finite_bar_reading_is_refused() {
+    let mut e = engine();
+    feed(
+        &mut e,
+        &[
+            "[Tue Jul 28 14:00:00 2026] You have gained a level! Welcome to level 42!",
+            "[Tue Jul 28 14:01:00 2026] You gain experience! (1.500%)",
+        ],
+    );
+    let good = e.set_xp_bar(Some(40.)).unwrap().unwrap();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(e.set_xp_bar(Some(bad)).is_err(), "{bad}");
+        for bar in [
+            XpBar {
+                stated: bad,
+                ..good
+            },
+            XpBar {
+                counted: bad,
+                ..good
+            },
+        ] {
+            assert!(e.restore_xp_bar(bar).is_err(), "{bar:?}");
+        }
+    }
+    let back = round_trip(&e);
+    assert_eq!(back.snapshot(1).exp.percent, 40.);
+    assert!(back.snapshot(1).exp.calibrated);
+
+    // A finite reading out of range is clamped, as before, and survives.
+    e.set_xp_bar(Some(250.)).unwrap();
+    assert_eq!(round_trip(&e).snapshot(1).exp.percent, 100.);
 }
 
 /// The gain that causes a level-up comes the line after it. The bar
@@ -2694,7 +2732,7 @@ fn a_bar_reading_splits_the_gain_that_crosses_a_level() {
             "[Tue Jul 28 14:01:00 2026] You gain party experience (with a bonus)! (3.000%)",
         ],
     );
-    e.set_xp_bar(Some(97.479));
+    e.set_xp_bar(Some(97.479)).unwrap();
     assert_eq!(
         e.take_moved_xp_bar(),
         None,
@@ -2777,7 +2815,7 @@ fn kills_left_at_this_levels_rate() {
         ],
     );
     assert_eq!(e.snapshot(1).exp.kills_to_next_level, Some(39));
-    e.set_xp_bar(Some(95.));
+    e.set_xp_bar(Some(95.)).unwrap();
     assert_eq!(e.snapshot(1).exp.kills_to_next_level, Some(2));
 }
 
