@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Every class's level and evidence time can be read, declared or not.**
+  The class-level report lists only classes the character has declared or
+  has loaded now, so a class with evidence in the log outside both (a
+  proficiency achievement for a class never declared, say) had a level the
+  engine held and no way for a caller to see it; a stored level older than
+  that evidence could not be told apart from a newer one. The new
+  `Engine::class_level(class)` (and `ClassLevelTracker::class_level`)
+  returns the held level, its source and the log time of its evidence for
+  any class, or `None` when nothing is held.
 - **An engine moved to another settings directory takes up only that
   directory's settings.** Calling `Engine::with_settings_dir` on an engine
   that already had one loaded the new directory's files over what it held,

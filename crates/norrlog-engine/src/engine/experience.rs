@@ -198,6 +198,23 @@ impl Engine {
         )
     }
 
+    /// The level the engine holds for `class` and the log time of its
+    /// evidence, declared or in the loadout or not.
+    ///
+    /// [`Self::class_level_report`] lists only classes the character has
+    /// declared or has loaded now, so a class with evidence in the log
+    /// outside both is missing from it. Use this to compare a level from
+    /// elsewhere (a stored manual level, say) against what the log has
+    /// established for that class. See
+    /// [`norrlog_core::classlevel::ClassLevelTracker::class_level`] for what
+    /// an unplayed class reads as.
+    pub fn class_level(
+        &self,
+        class: norrlog_core::class::Class,
+    ) -> Option<norrlog_core::classlevel::ClassLevel> {
+        self.class_levels.class_level(class)
+    }
+
     /// Every class with evidence in the last day, ranked, including the ones
     /// the trio selection rejected.
     pub fn class_ranking(&self) -> Vec<norrlog_core::class::ClassScore> {

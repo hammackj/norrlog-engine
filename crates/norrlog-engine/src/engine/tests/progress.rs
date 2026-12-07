@@ -404,3 +404,42 @@ fn a_malformed_gain_changes_nothing_and_the_checkpoint_reads_back() {
     let back = round_trip(&e);
     assert_eq!(back.snapshot(1).exp.percent, 1.5);
 }
+
+/// A class with evidence in the log that was never declared and is not in
+/// the loadout is left out of the class-level report, but the engine still
+/// holds its level, and a caller deciding whether a stored level is older
+/// than the log needs it (#61).
+#[test]
+fn a_class_outside_the_report_still_has_its_level_and_evidence_time() {
+    use norrlog_core::class::Class;
+    use norrlog_core::classlevel::LevelSource;
+    let mut e = engine();
+    feed(
+        &mut e,
+        &[
+            "[Tue Jul 28 15:00:00 2026] [30 WAR/BRD/SHM] Tharn (Ogre)",
+            "[Tue Jul 28 15:05:00 2026] You have completed achievement: Druid's Combat Proficiency, Level 40",
+            "[Tue Jul 28 15:06:00 2026] You slash a giant spider for 10 points of damage.",
+        ],
+    );
+    let report = e.class_level_report();
+    assert!(
+        report.classes.iter().all(|c| c.class != Class::Druid),
+        "the report leaves the undeclared class out: {:?}",
+        report.classes
+    );
+    let druid = e.class_level(Class::Druid).expect("the druid has evidence");
+    assert_eq!(druid.level, 40);
+    assert_eq!(druid.source, LevelSource::Achievement);
+    // A declared class reads the same as it does in the report.
+    let war = e.class_level(Class::Warrior).unwrap();
+    assert_eq!(war.source, LevelSource::Who);
+    // The achievement came five minutes after the `/who`.
+    assert_eq!(druid.at - war.at, 300, "the time of the achievement line");
+    let in_report = report.classes.iter().find(|c| c.class == Class::Warrior);
+    assert_eq!(war.level, in_report.unwrap().level);
+    assert_eq!(war.at, in_report.unwrap().at);
+    // An unplayed class holds the baseline, with no evidence time.
+    let wiz = e.class_level(Class::Wizard).unwrap();
+    assert_eq!((wiz.source, wiz.at), (LevelSource::Baseline, 0));
+}

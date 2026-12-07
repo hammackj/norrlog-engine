@@ -479,6 +479,38 @@ impl ClassLevelTracker {
         (uncapped.len() == 1).then(|| uncapped[0])
     }
 
+    /// The level held for `class`, with its source and the log time of the
+    /// evidence behind it, whether or not the class is declared or in the
+    /// loadout.
+    ///
+    /// [`Self::report`] shows only declared and loaded classes, so a class
+    /// the log has spoken about -- a proficiency achievement for a class
+    /// never declared, say -- is missing from it while its level is still
+    /// held here. A caller comparing a level from elsewhere against the
+    /// log's (is a stored level older than what the log has seen since?)
+    /// needs this rather than the report.
+    ///
+    /// An unplayed class in a game with a starting level reads as that
+    /// level with [`LevelSource::Baseline`] and `at` 0, which is an
+    /// assumption and no evidence at all. `None` when nothing is held, as
+    /// for an unplayed class in a game without a starting level.
+    pub fn class_level(&self, class: Class) -> Option<ClassLevel> {
+        self.levels.get(&class).map(|held| self.entry(class, *held))
+    }
+
+    fn entry(&self, class: Class, (level, source, at): (u32, LevelSource, i64)) -> ClassLevel {
+        ClassLevel {
+            class,
+            abbrev: class.abbrev().to_string(),
+            name: class.name().to_string(),
+            level,
+            source,
+            source_label: source.label().to_string(),
+            at,
+            capped: level >= self.cap,
+        }
+    }
+
     /// `played` restricts what is shown to classes the character has actually
     /// declared, which matters because attribution depends on knowing the
     /// loadout at the time. Early in a log the loadout is inferred rather than
@@ -495,16 +527,7 @@ impl ClassLevelTracker {
                     && (played.is_empty() || played.contains(c) || loadout.contains(c))
                     || loadout.contains(c)
             })
-            .map(|(c, (level, source, at))| ClassLevel {
-                class: *c,
-                abbrev: c.abbrev().to_string(),
-                name: c.name().to_string(),
-                level: *level,
-                source: *source,
-                source_label: source.label().to_string(),
-                at: *at,
-                capped: *level >= self.cap,
-            })
+            .map(|(c, held)| self.entry(*c, *held))
             .collect();
         classes.sort_by(|a, b| b.level.cmp(&a.level).then(a.abbrev.cmp(&b.abbrev)));
 
