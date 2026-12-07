@@ -67,6 +67,13 @@
   offered to that NPC. `SkyTracker::on_offer`, `questline::Evidence::on_offer`
   and `NpcTracker::on_offer` take the NPC first;
   `Evidence::on_trade_complete` takes it too. Each has a new `clear_offers`.
+- **The pid file's start time is checked, not skipped.** On Linux,
+  `pidfile::holder` returns a pid only when the process's start time can
+  be read again and matches the one recorded; a start time it cannot read
+  now, or a record without one, is refused instead of trusted.
+  `pidfile::write` fails on Linux if this process's start time cannot be
+  read, rather than writing a record that could never be verified. Other
+  systems, which keep no start time, are unchanged.
 - **Replay timers tell one run from the next.** A restatement that finds a
   mission's timer running after the last one ran out starts a new run, so
   it no longer carries the previous run's start; an older start line read

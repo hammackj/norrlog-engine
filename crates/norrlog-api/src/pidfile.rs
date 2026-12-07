@@ -19,8 +19,11 @@
 //!   path is replaced, not followed.
 //! - It records the pid and, where the system says (Linux), when that
 //!   process started. [`holder`] answers only for a running process with
-//!   the daemon's name and, where recorded, the same start time: a pid the
-//!   system has since given to something else is not taken for the daemon.
+//!   the daemon's name and, where recorded, a start time it can read again
+//!   and that matches: a pid the system has since given to something else
+//!   is not taken for the daemon. On Linux the start time is required:
+//!   [`write`] fails if it cannot be read, and [`holder`] ignores a record
+//!   without one.
 //! - What it cannot prove is that the process still holds the port. A
 //!   caller asks only when the port is busy, and should stop the process it
 //!   gets only for that reason.
@@ -76,6 +79,13 @@ fn write_in(dir: &Path, port: u16) -> std::io::Result<()> {
     let me = std::process::id();
     let record = match started(me) {
         Some(t) => format!("{me} {t}\n"),
+        // Where the system keeps start times, a record without one could
+        // never be verified, and holder refuses it: say so here.
+        None if STARTS_KNOWN => {
+            return Err(std::io::Error::other(format!(
+                "cannot read when process {me} started, so it cannot be recorded"
+            )))
+        }
         None => format!("{me}\n"),
     };
     let tmp = dir.join(format!(".norrlogd-{port}.{me}.tmp"));
@@ -103,6 +113,17 @@ pub fn holder(port: u16) -> Option<u32> {
 }
 
 fn holder_in(dir: &Path, port: u16) -> Option<u32> {
+    holder_with(dir, port, is_norrlogd, started)
+}
+
+/// [`holder_in`] with the process lookups passed in, so every outcome of
+/// them can be tested.
+fn holder_with(
+    dir: &Path,
+    port: u16,
+    is_daemon: impl Fn(u32) -> bool,
+    started: impl Fn(u32) -> Option<u64>,
+) -> Option<u32> {
     let at = path_in(dir, port);
     let meta = std::fs::symlink_metadata(&at).ok()?;
     if !meta.file_type().is_file() || meta.len() > 64 {
@@ -119,17 +140,22 @@ fn holder_in(dir: &Path, port: u16) -> Option<u32> {
         Some(t) => Some(t.parse().ok()?),
         None => None,
     };
-    if parts.next().is_some() || !is_norrlogd(pid) {
+    if parts.next().is_some() || !is_daemon(pid) {
         return None;
     }
-    // A start time recorded and now different: the pid was reused.
-    if let (Some(then), Some(now)) = (recorded, started(pid)) {
-        if then != now {
-            return None;
-        }
+    match recorded {
+        // The pid is the daemon only if it provably started when recorded:
+        // a different start is a reused pid, and one that cannot be read
+        // now proves nothing.
+        Some(then) => (started(pid) == Some(then)).then_some(pid),
+        // Where start times are kept, every record carries one (write_in
+        // refuses otherwise), so a record without one is not trusted.
+        None => (!STARTS_KNOWN).then_some(pid),
     }
-    Some(pid)
 }
+
+/// Whether this system records when a process started ([`started`]).
+const STARTS_KNOWN: bool = cfg!(target_os = "linux");
 
 /// When `pid` started, in the kernel's clock ticks since boot: with the
 /// pid, an identity no later process can share. Linux only.
@@ -268,6 +294,28 @@ mod tests {
             .unwrap()
             .file_type()
             .is_file());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A recorded start time is trusted only when it can be read again
+    /// and matches. A lookup that failed used to skip the comparison and
+    /// return the pid unverified.
+    #[test]
+    fn a_recorded_start_must_be_read_again_and_match() {
+        let d = scratch("start");
+        let daemon = |_| true;
+        let at = |t: Option<u64>| move |_| t;
+        std::fs::write(path_in(&d, 3), "4242 777\n").unwrap();
+        assert_eq!(holder_with(&d, 3, daemon, at(Some(777))), Some(4242));
+        assert_eq!(holder_with(&d, 3, daemon, at(Some(778))), None, "reused");
+        assert_eq!(holder_with(&d, 3, daemon, at(None)), None, "unreadable");
+        assert_eq!(holder_with(&d, 3, |_| false, at(Some(777))), None);
+
+        // A record with no start time: normal where none is kept, refused
+        // where every record must have one.
+        std::fs::write(path_in(&d, 3), "4242\n").unwrap();
+        let tokenless = holder_with(&d, 3, daemon, at(Some(777)));
+        assert_eq!(tokenless, (!STARTS_KNOWN).then_some(4242));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
