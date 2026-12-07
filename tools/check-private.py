@@ -25,7 +25,9 @@ Fixtures use made-up names instead (Tharn, Brennagh, Orrin, Mirela, Garrow).
         # GitHub noreply address: for what a push adds (issue #1), since
         # the history before that does not
 
-Findings name where (file, or commit and field), never the text found.
+Findings name where (file, or commit and field) and what kind of thing, never
+the text found nor the pattern that found it. tools/test-check-private.py
+checks that.
 """
 
 import functools
@@ -86,9 +88,11 @@ def flags(text):
     for w in WORD.findall(text):
         if hidden_name(w.lower()):
             out.append("an excluded character name")
-    for p in PATHS:
+    for i, p in enumerate(PATHS, 1):
         if p.search(text):
-            out.append(f"a personal path ({p.pattern})")
+            # The kind and the list's number for the pattern, never the
+            # pattern: it holds the private prefix (issue #40).
+            out.append(f"a personal path (pattern {i})")
     return out
 
 
@@ -196,14 +200,9 @@ def main():
             continue  # binary
         text = data.decode("utf-8", "replace")
         for n, line in enumerate(text.splitlines(), 1):
-            for w in WORD.findall(line):
-                if hidden_name(w.lower()):
-                    print(f"{path}:{n}: an excluded character name")
-                    found += 1
-            for p in PATHS:
-                if p.search(line):
-                    print(f"{path}:{n}: a personal path ({p.pattern})")
-                    found += 1
+            for kind in flags(line):
+                print(f"{path}:{n}: {kind}")
+                found += 1
     if found:
         print(f"{found} private reference(s); use a made-up name or a generic path.")
         return 1
