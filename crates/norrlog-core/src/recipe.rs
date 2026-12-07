@@ -101,7 +101,11 @@ pub struct Recipe {
 /// one that records none (`Some` of nothing). The trivial, containers and
 /// notes are what sources disagree on for one recipe, so they do not make
 /// two.
-#[derive(Debug, PartialEq, Eq, Hash)]
+///
+/// Equality and the hash are written out rather than derived so that the
+/// tests can count the keys built and compared (see
+/// `merging_a_large_book_is_not_quadratic`); they cover the same fields.
+#[derive(Debug, Eq)]
 struct FormulaKey {
     game: Game,
     product: String,
@@ -110,9 +114,33 @@ struct FormulaKey {
     components: Option<Vec<(String, u32)>>,
 }
 
+impl PartialEq for FormulaKey {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        tests::FORMULA_WORK.with(|w| w.set((w.get().0, w.get().1 + 1)));
+        self.game == other.game
+            && self.product == other.product
+            && self.skill == other.skill
+            && self.yields == other.yields
+            && self.components == other.components
+    }
+}
+
+impl std::hash::Hash for FormulaKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.game.hash(state);
+        self.product.hash(state);
+        self.skill.hash(state);
+        self.yields.hash(state);
+        self.components.hash(state);
+    }
+}
+
 impl FormulaKey {
     /// `r`'s key, every name lowercased and the components sorted, once.
     fn of(r: &Recipe) -> FormulaKey {
+        #[cfg(test)]
+        tests::FORMULA_WORK.with(|w| w.set((w.get().0 + 1, w.get().1)));
         FormulaKey {
             game: r.game,
             product: r.product.to_lowercase(),
@@ -371,6 +399,12 @@ impl RecipeBook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Formula keys built, and formula keys compared, on this thread.
+        pub(super) static FORMULA_WORK: std::cell::Cell<(u64, u64)> =
+            const { std::cell::Cell::new((0, 0)) };
+    }
 
     /// A recipe as an item site serves it (eqldb's `/api/recipes`), with
     /// fields the book does not keep, reads as a book entry.
@@ -646,19 +680,44 @@ mod tests {
     }
 
     /// Merging compared each recipe coming in with every one held, two
-    /// lowercased strings at a time: 20,000 took over ten seconds in a debug
-    /// build. Indexed, it is a few hundred milliseconds even on a slow
-    /// machine, and the result is the same: the order they came in, and an
-    /// overlapping book filling in what the first lacked.
+    /// lowercased strings at a time: 20,000 took close to two minutes in a
+    /// debug build. Indexed, each recipe's formula key is built once and
+    /// looked up, so the work grows with the size of the books and not
+    /// with its square. Counted rather than timed (#63), so a slow or busy
+    /// machine cannot fail it: a merge that went back to comparing every
+    /// pair would compare tens of millions of keys here, not twenty
+    /// thousand. And the result is the same: the order they came in, and
+    /// an overlapping book filling in what the first lacked.
     #[test]
     fn merging_a_large_book_is_not_quadratic() {
+        /// Keys built and compared merging `n` loaves and then the same
+        /// `n` written another way, and the book that makes.
+        fn merged(n: usize) -> (u64, u64, RecipeBook) {
+            let (first, second) = (loaves(n, false), loaves(n, true));
+            FORMULA_WORK.with(|w| w.set((0, 0)));
+            let mut b = RecipeBook::default();
+            b.merge(first);
+            b.merge(second);
+            let (built, compared) = FORMULA_WORK.with(|w| w.get());
+            (built, compared, b)
+        }
+        let (small_built, small_compared, _) = merged(2_000);
         const N: usize = 20_000;
-        let started = std::time::Instant::now();
-        let mut b = RecipeBook::default();
-        b.merge(loaves(N, false));
-        b.merge(loaves(N, true));
-        let took = started.elapsed();
-        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+        let (built, compared, b) = merged(N);
+        let n = N as u64;
+        // Every recipe's key once: the first book's as it comes in, then
+        // as it is held when the second comes in, then the second's.
+        assert_eq!(built, 3 * n);
+        assert_eq!(small_built, 3 * 2_000);
+        // Every recipe in the second book is found, which takes at least
+        // one comparison; a lookup that probes more than one or two
+        // entries is no longer an index.
+        assert!((n..=2 * n).contains(&compared), "{compared} for {N}");
+        // Ten times the recipes, about ten times the comparisons.
+        assert!(
+            compared <= small_compared * 12,
+            "{small_compared} for 2,000 and {compared} for {N}"
+        );
         assert_eq!(b.recipes.len(), N, "the second book only overlaps");
         for (i, r) in b.recipes.iter().enumerate().step_by(997) {
             assert_eq!(r.product, format!("Loaf {i}"), "in the order given");
