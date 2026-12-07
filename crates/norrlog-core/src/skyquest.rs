@@ -607,928 +607,69 @@ fn item_key(name: &str) -> String {
 /// answer to `skill`, Bard and Beastlord both to `wind` — so a phrase marks
 /// every quest that uses it as started. Filtering to your own classes is
 /// what keeps that from being misleading.
+///
+/// The tables are data, in `skyquest/quests.json`, read at build time; see
+/// [`validate`] for what every entry must hold. A table that fails it fails
+/// the tests rather than reaching a player.
 pub fn seed_quests() -> Vec<SkyQuestDef> {
-    fn q(
-        class: &str,
-        giver: &str,
-        name: &str,
-        phrase: &str,
-        rune: &str,
-        items: &[(&str, &str)],
-        reward: &str,
-    ) -> SkyQuestDef {
-        SkyQuestDef {
-            name: name.to_string(),
-            class: class.to_string(),
-            giver: giver.to_string(),
-            phrase: phrase.to_string(),
-            rune: rune.to_string(),
-            items: items
-                .iter()
-                .map(|(n, s)| SkyItem {
-                    name: n.to_string(),
-                    source: (!s.is_empty()).then(|| s.to_string()),
-                })
-                .collect(),
-            reward: reward.to_string(),
+    serde_json::from_str(SEED).expect("skyquest/quests.json parses; tested")
+}
+
+const SEED: &str = include_str!("skyquest/quests.json");
+
+/// Every problem in a quest table, or none: each quest has a name (unique),
+/// a class the game has, a giver (one per class), a phrase, a rune and a
+/// reward; every item has a name; and every source names an island.
+pub fn validate(quests: &[SkyQuestDef]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    let mut givers: HashMap<&str, &str> = HashMap::new();
+    for q in quests {
+        let at = if q.name.is_empty() {
+            "a quest with no name"
+        } else {
+            &q.name
+        };
+        for (field, value) in [
+            ("name", &q.name),
+            ("giver", &q.giver),
+            ("phrase", &q.phrase),
+            ("rune", &q.rune),
+            ("reward", &q.reward),
+        ] {
+            if value.trim().is_empty() {
+                problems.push(format!("{at}: no {field}"));
+            }
+        }
+        if !names.insert(q.name.as_str()) {
+            problems.push(format!("{at}: named twice"));
+        }
+        if !crate::class::Class::ALL.iter().any(|c| c.name() == q.class) {
+            problems.push(format!("{at}: {:?} is not a class", q.class));
+        }
+        match givers.insert(q.class.as_str(), q.giver.as_str()) {
+            Some(other) if other != q.giver => problems.push(format!(
+                "{at}: given by {}, but other {} quests by {other}",
+                q.giver, q.class
+            )),
+            _ => {}
+        }
+        if q.items.is_empty() {
+            problems.push(format!("{at}: no items besides the rune"));
+        }
+        for item in &q.items {
+            if item.name.trim().is_empty() {
+                problems.push(format!("{at}: an item with no name"));
+            }
+            if let Some(source) = item.source.as_deref().filter(|s| island_of(s).is_none()) {
+                problems.push(format!(
+                    "{at}: {}'s source {source:?} names no island",
+                    item.name
+                ));
+            }
         }
     }
-
-    vec![
-        // ---- Warrior (Torgon Blademaster) ----
-        q(
-            "Warrior",
-            "Torgon Blademaster",
-            "Warrior Test of Skill",
-            "skill",
-            "Wind Rune Neza",
-            &[("Azure Ring", "3-Gorga")],
-            "Azure Ruby Ring",
-        ),
-        q(
-            "Warrior",
-            "Torgon Blademaster",
-            "Warrior Test of Strength",
-            "strength",
-            "Wind Rune Azia",
-            &[("Stone Amulet", "4-KoS")],
-            "Runed Wind Amulet",
-        ),
-        q(
-            "Warrior",
-            "Torgon Blademaster",
-            "Warrior Test of Force",
-            "force",
-            "Wind Rune Beza",
-            &[("Spiroc Air Totem", "5-SL")],
-            "Pauldrons of the Blue Sky",
-        ),
-        q(
-            "Warrior",
-            "Torgon Blademaster",
-            "Warrior Test of Think",
-            "think",
-            "Wind Rune Fana",
-            &[("Wind Tablet", "6-BZ"), ("Efreeti Belt", "")],
-            "Belt of the Four Winds",
-        ),
-        q(
-            "Warrior",
-            "Torgon Blademaster",
-            "Warrior Test of Smash",
-            "smash",
-            "Wind Rune Jaka",
-            &[
-                ("Djinni War Blade", "7-SotS"),
-                ("Gem of Invigoration", "7-Trash"),
-            ],
-            "Dagas",
-        ),
-        q(
-            "Warrior",
-            "Torgon Blademaster",
-            "Warrior Test of Bash",
-            "bash",
-            "Wind Rune Dena",
-            &[("Ethereal Emerald", "8-EoV"), ("Efreeti Battle Axe", "")],
-            "Fangol",
-        ),
-        // ---- Wizard (Wizard Schrock) ----
-        q(
-            "Wizard",
-            "Wizard Schrock",
-            "Wizard Test of Concentration",
-            "concentration",
-            "Wind Rune Dena",
-            &[("Grey Damask Cloak", "3-Gorga")],
-            "Augmentor's Mask",
-        ),
-        q(
-            "Wizard",
-            "Wizard Schrock",
-            "Wizard Test of Focus",
-            "focus",
-            "Wind Rune Fana",
-            &[("Woven Skull Cap", "4-KoS")],
-            "Al`Kabor's Cap of Binding",
-        ),
-        q(
-            "Wizard",
-            "Wizard Schrock",
-            "Wizard Test of Meditation",
-            "meditation",
-            "Wind Rune Geza",
-            &[("High Quality Raiment", "5-SL")],
-            "Raiment of Thunder",
-        ),
-        q(
-            "Wizard",
-            "Wizard Schrock",
-            "Wizard Test of Conception",
-            "conception",
-            "Wind Rune Izah",
-            &[("Box of Winds", "6-BZ"), ("Efreeti Statuette", "")],
-            "Solidate Mithril Ring",
-        ),
-        q(
-            "Wizard",
-            "Wizard Schrock",
-            "Wizard Test of Visualization",
-            "visualization",
-            "Wind Rune Jaka",
-            &[("Amethyst Amulet", "7-SotS")],
-            "Amulet of the Void",
-        ),
-        q(
-            "Wizard",
-            "Wizard Schrock",
-            "Wizard Test of Preparation",
-            "preparation",
-            "Wind Rune Caza",
-            &[("Large Sky Lapis", "8-EoV"), ("Efreeti War Staff", "")],
-            "Nargon's Staff",
-        ),
-        // ---- Bard (Cilin Spellsinger) ----
-        q(
-            "Bard",
-            "Cilin Spellsinger",
-            "Bard Test of Tone",
-            "tone",
-            "Wind Rune Meda",
-            &[("Light Woolen Mask", "3-Gorga")],
-            "Mask of Song",
-        ),
-        q(
-            "Bard",
-            "Cilin Spellsinger",
-            "Bard Test of Voice",
-            "voice",
-            "Wind Rune Kala",
-            &[("Light Woolen Mantle", "4-KoS")],
-            "Mantle of the Songweaver",
-        ),
-        q(
-            "Bard",
-            "Cilin Spellsinger",
-            "Bard Test of Pitch",
-            "pitch",
-            "Wind Rune Azia",
-            &[("Crude Wooden Flute", "5-SL")],
-            "Ervaj's Flute of Flight",
-        ),
-        q(
-            "Bard",
-            "Cilin Spellsinger",
-            "Bard Test of Wind",
-            "wind",
-            "Wind Rune Caza",
-            &[("Amulet of Woven Hair", "6-BZ")],
-            // The giver's own words, and the client's: Cilin says "Then I
-            // will give you the amulet of the fae", and eqldb has an item by
-            // that name and none called Fae Amulet.
-            "Amulet of the Fae",
-        ),
-        q(
-            "Bard",
-            "Cilin Spellsinger",
-            "Bard Test of Brass",
-            "brass",
-            "Wind Rune Fana",
-            &[("Glowing Diamond", "7-SotS"), ("Efreeti War Horn", "")],
-            "Denon's Horn of Disaster",
-        ),
-        q(
-            "Bard",
-            "Cilin Spellsinger",
-            "Bard Test of Harmony",
-            "harmony",
-            "Wind Rune Heda",
-            &[("Nebulous Diamond", "8-EoV"), ("Efreeti War Spear", "")],
-            // "receive the spear of harmony as your reward", and the item
-            // exists under that name. Harmonic Spear does not.
-            "Spear of Harmony",
-        ),
-        // ---- Beastlord (Animist Kratho) ----
-        q(
-            "Beastlord",
-            "Animist Kratho",
-            "Beastlord Test of Aviak",
-            "aviak",
-            "Wind Rune Beza",
-            &[("Spiroc Elder's Totem", "5-SL")],
-            "Spiroc Beak Earcuff",
-        ),
-        q(
-            "Beastlord",
-            "Animist Kratho",
-            "Beastlord Test of Azarack",
-            "azarack",
-            "Wind Rune Heda",
-            &[("Azarack Skin", "2-PoS")],
-            "Azarack Skin Wristwraps",
-        ),
-        q(
-            "Beastlord",
-            "Animist Kratho",
-            "Beastlord Test of Claw",
-            "claw",
-            "Wind Rune Izah",
-            &[
-                ("Sphinx Claw", "7-SotS"),
-                ("Mithril Bands", "8-EoV"),
-                ("Brass Knuckles", ""),
-            ],
-            "Windhowl, Spirit Render",
-        ),
-        q(
-            "Beastlord",
-            "Animist Kratho",
-            "Beastlord Test of Harpy",
-            "harpy",
-            "Wind Rune Kala",
-            &[("Leather Cord", "3-Gorga")],
-            "Griffin-Hide Armguards",
-        ),
-        q(
-            "Beastlord",
-            "Animist Kratho",
-            "Beastlord Test of Wind",
-            "wind",
-            "Wind Rune Geza",
-            &[("Silken Wrap", "6-BZ")],
-            "Diaphonous Waistband",
-        ),
-        // ---- Berserker (Stragen The Hewer) ----
-        q(
-            "Berserker",
-            "Stragen The Hewer",
-            "Berserker Test of Sharpness",
-            "sharpness",
-            "Wind Rune Jaka",
-            &[("Djinni War Blade", "7-SotS"), ("Efreeti Standard", "")],
-            "Skycleaver",
-        ),
-        q(
-            "Berserker",
-            "Stragen The Hewer",
-            "Berserker Test of Will",
-            "will",
-            "Wind Rune Ena",
-            &[("Pulsating Ruby", "6-BZ")],
-            "Molten Coil",
-        ),
-        q(
-            "Berserker",
-            "Stragen The Hewer",
-            "Berserker Test of Ferocity",
-            "ferocity",
-            "Wind Rune Ozah",
-            &[("High Quality Raiment", "5-SL")],
-            "Sash of Ferocity",
-        ),
-        q(
-            "Berserker",
-            "Stragen The Hewer",
-            "Berserker Test of Burden",
-            "burden",
-            "Wind Rune Azia",
-            &[("Feathered Cape", "3-Gorga")],
-            "Shroud of the Sky",
-        ),
-        q(
-            "Berserker",
-            "Stragen The Hewer",
-            "Berserker Test of Blood",
-            "blood",
-            "Wind Rune Lena",
-            &[("Azarack Blood", "2-PoS")],
-            "Blood-Drawn Runes",
-        ),
-        q(
-            "Berserker",
-            "Stragen The Hewer",
-            "Berserker Test of Fools Errand",
-            "fools errand",
-            "Wind Rune Dena",
-            &[("Jester's Mask", "4-KoS"), ("Efreeti Great Staff", "")],
-            "Cudgel of the Fool",
-        ),
-        // ---- Cleric (Josin Faithbringer) ----
-        q(
-            "Cleric",
-            "Josin Faithbringer",
-            "Cleric Test of Courage",
-            "courage",
-            "Wind Rune Lena",
-            &[("Silver Hoop", "3-Gorga")],
-            "Truewind Earring",
-        ),
-        q(
-            "Cleric",
-            "Josin Faithbringer",
-            "Cleric Test of Skill",
-            "skill",
-            "Wind Rune Meda",
-            &[("Small Shield", "4-KoS")],
-            "Aegis of the Wind",
-        ),
-        q(
-            "Cleric",
-            "Josin Faithbringer",
-            "Cleric Test of Protection",
-            "protection",
-            "Wind Rune Caza",
-            &[("Shiny Pauldrons", "5-SL")],
-            "Pauldrons of Piety",
-        ),
-        q(
-            "Cleric",
-            "Josin Faithbringer",
-            "Cleric Test of Resolution",
-            "resolution",
-            "Wind Rune Neza",
-            &[("Silvered Spiroc Necklace", "6-BZ")],
-            "Necklace of Resolution",
-        ),
-        q(
-            "Cleric",
-            "Josin Faithbringer",
-            "Cleric Test of Theurgy",
-            "theurgy",
-            "Wind Rune Kala",
-            &[("Djinni Aura", "7-SotS"), ("Efreeti Mace", "")],
-            "Theurgist's Star",
-        ),
-        q(
-            "Cleric",
-            "Josin Faithbringer",
-            "Cleric Test of The Weak",
-            "weak",
-            "Wind Rune Ena",
-            &[("Mithril Bands", "8-EoV"), ("Efreeti Standard", "")],
-            "Baton of the Sky",
-        ),
-        // ---- Druid (Strandar Pinemist) ----
-        q(
-            "Druid",
-            "Strandar Pinemist",
-            "Druid Test of Wolf",
-            "wolf",
-            "Wind Rune Meda",
-            &[("Worn Leather Mask", "3-Gorga")],
-            "Drake-Hide Mask",
-        ),
-        q(
-            "Druid",
-            "Strandar Pinemist",
-            "Druid Test of Bear",
-            "bear",
-            "Wind Rune Kala",
-            &[("Mantle of Woven Grass", "4-KoS")],
-            "Nature Walker's Mantle",
-        ),
-        q(
-            "Druid",
-            "Strandar Pinemist",
-            "Druid Test of Tree",
-            "tree",
-            "Wind Rune Azia",
-            &[("Spiroc Battle Staff", "5-SL"), ("Efreeti Statuette", "")],
-            "Shillelagh",
-        ),
-        q(
-            "Druid",
-            "Strandar Pinemist",
-            "Druid Test of The Bee",
-            "bee",
-            "Wind Rune Dena",
-            &[("Divine Honeycomb", "6-BZ")],
-            "Honeycomb Belt",
-        ),
-        q(
-            "Druid",
-            "Strandar Pinemist",
-            "Druid Test of Eagle",
-            "eagle",
-            "Wind Rune Ena",
-            &[
-                ("Ethereal Ruby", "7-SotS"),
-                ("Spiroc Elder's Totem", "5-SL"),
-            ],
-            "Spiroc Banisher Focus",
-        ),
-        q(
-            "Druid",
-            "Strandar Pinemist",
-            "Druid Test of Nature",
-            "nature",
-            "Wind Rune Izah",
-            &[("Storm Sky Opal", "8-EoV"), ("Efreeti Scimitar", "")],
-            "Espri",
-        ),
-        // ---- Enchanter (Enchanter Jolas) ----
-        q(
-            "Enchanter",
-            "Enchanter Jolas",
-            "Enchanter Test of Illusion",
-            "illusion",
-            "Wind Rune Meda",
-            &[("Finely Woven Cloth Cord", "3-Gorga")],
-            "Sphinx Hair Cord",
-        ),
-        q(
-            "Enchanter",
-            "Enchanter Jolas",
-            "Enchanter Test of Metamorphism",
-            "metamorphism",
-            "Wind Rune Ozah",
-            &[("Light Cloth Mantle", "4-KoS")],
-            "Wind Walker's Mantle",
-        ),
-        q(
-            "Enchanter",
-            "Enchanter Jolas",
-            "Enchanter Test of Deception",
-            "deception",
-            "Wind Rune Beza",
-            &[("Silken Mask", "5-SL")],
-            "Ivory Mask",
-        ),
-        q(
-            "Enchanter",
-            "Enchanter Jolas",
-            "Enchanter Test of Disillusion",
-            "disillusion",
-            "Wind Rune Caza",
-            &[("Adamantium Earring", "6-BZ")],
-            "Earring of Displacement",
-        ),
-        q(
-            "Enchanter",
-            "Enchanter Jolas",
-            "Enchanter Test of Memorization",
-            "memorization",
-            "Wind Rune Fana",
-            &[("Glowing Necklace", "7-SotS")],
-            "Necklace of Whispering Winds",
-        ),
-        q(
-            "Enchanter",
-            "Enchanter Jolas",
-            "Enchanter Test of Incapacitation",
-            "incapacitation",
-            "Wind Rune Izah",
-            &[("Large Sky Sapphire", "8-EoV"), ("Efreeti Wind Staff", "")],
-            "Rod of the Protecting Winds",
-        ),
-        // ---- Magician (Magus Frinon) ----
-        q(
-            "Magician",
-            "Magus Frinon",
-            "Magician Test of Clarification",
-            "clarification",
-            "Wind Rune Lena",
-            &[("Feathered Cape", "3-Gorga")],
-            "Bracelet of Clarification",
-        ),
-        q(
-            "Magician",
-            "Magus Frinon",
-            "Magician Test of Empowerment",
-            "empowerment",
-            "Wind Rune Neza",
-            &[("Ceramic Mask", "4-KoS")],
-            "Mask of Empowerment",
-        ),
-        q(
-            "Magician",
-            "Magus Frinon",
-            "Magician Test of Shielding",
-            "shielding",
-            "Wind Rune Azia",
-            &[("Golden Coffer", "5-SL")],
-            "Gold White Pendant",
-        ),
-        q(
-            "Magician",
-            "Magus Frinon",
-            "Magician Test of Summoning",
-            "summoning",
-            "Wind Rune Dena",
-            &[("Large Diamond", "6-BZ")],
-            "Drake-Hide Amice",
-        ),
-        q(
-            "Magician",
-            "Magus Frinon",
-            "Magician Test of Interpretation",
-            "interpretation",
-            "Wind Rune Ena",
-            &[("Golden Efreeti Ring", "7-SotS")],
-            "Duennan Shielding Ring",
-        ),
-        q(
-            "Magician",
-            "Magus Frinon",
-            "Magician Test of Gesticulation",
-            "gesticulation",
-            "Wind Rune Jaka",
-            &[("Hazy Opal", "8-EoV"), ("Efreeti Magi Staff", "")],
-            "Staff of The Magister",
-        ),
-        q(
-            "Magician",
-            "Magus Frinon",
-            "Magician Test of Displacement",
-            "displacement",
-            "Wind Rune Heda",
-            &[
-                ("Crown Of Elemental Mastery", "7-Trash"),
-                ("Large Opal", "8-EoV"),
-                ("Djinni Stave", "7-SotS"),
-            ],
-            "Staff of Elemental Mastery: Air",
-        ),
-        // ---- Monk (Holwin) ----
-        q(
-            "Monk",
-            "Holwin",
-            "Monk Test of Strength",
-            "strength",
-            "Wind Rune Caza",
-            &[("Silken Strands", "3-Gorga")],
-            "Back Straps of Mastery",
-        ),
-        q(
-            "Monk",
-            "Holwin",
-            "Monk Test of Sight",
-            "sight",
-            "Wind Rune Geza",
-            &[("Cracked Leather Eyepatch", "4-KoS")],
-            "Ton Po's Eye Patch",
-        ),
-        q(
-            "Monk",
-            "Holwin",
-            "Monk Test of Speed",
-            "speed",
-            "Wind Rune Jaka",
-            &[("Dove Slippers", "5-SL")],
-            "Sandals of Alacrity",
-        ),
-        q(
-            "Monk",
-            "Holwin",
-            "Monk Test of Tears",
-            "tears",
-            "Wind Rune Beza",
-            &[("Silken Wrap", "6-BZ")],
-            "Ton Po's Shoulder Wraps",
-        ),
-        q(
-            "Monk",
-            "Holwin",
-            "Monk Test of Fists",
-            "fists",
-            "Wind Rune Neza",
-            &[("Nebulous Sapphire", "7-SotS"), ("Brass Knuckles", "")],
-            "Wu's Fist of Mastery",
-        ),
-        q(
-            "Monk",
-            "Holwin",
-            "Monk Test of Tranquility",
-            "tranquility",
-            "Wind Rune Lena",
-            &[("Tear of Quellious", "8-EoV")],
-            "Golden Sash of Tranquility",
-        ),
-        // ---- Necromancer (Drakis Bloodcaster) ----
-        q(
-            "Necromancer",
-            "Drakis Bloodcaster",
-            "Necromancer Test of Flight",
-            "flight",
-            "Wind Rune Lena",
-            &[("Griffon's Beak", "3-Gorga")],
-            "Bloody Griffon-Hide Wrist Guard",
-        ),
-        q(
-            "Necromancer",
-            "Drakis Bloodcaster",
-            "Necromancer Test of Power",
-            "power",
-            "Wind Rune Neza",
-            &[("Black Silk Cape", "4-KoS")],
-            "Cloak of Spiroc Feathers",
-        ),
-        q(
-            "Necromancer",
-            "Drakis Bloodcaster",
-            "Necromancer Test of Mind",
-            "mind",
-            "Wind Rune Ozah",
-            &[("Fine Cloth Raiment", "5-SL")],
-            "Bloodsoaked Raiment",
-        ),
-        q(
-            "Necromancer",
-            "Drakis Bloodcaster",
-            "Necromancer Test of Heart",
-            "heart",
-            "Wind Rune Azia",
-            &[("Pulsating Ruby", "6-BZ")],
-            "Sphinx Heart Amulet",
-        ),
-        q(
-            "Necromancer",
-            "Drakis Bloodcaster",
-            "Necromancer Test of Finger",
-            "finger",
-            "Wind Rune Caza",
-            &[("Ring of Veeshan", "7-SotS")],
-            "Band of Wailing Winds",
-        ),
-        q(
-            "Necromancer",
-            "Drakis Bloodcaster",
-            "Necromancer Test of Hands",
-            "hands",
-            "Wind Rune Fana",
-            &[("Gorgon Head", "3-Gorga"), ("Efreeti Great Staff", "")],
-            "Gorgon Head Staff",
-        ),
-        // ---- Paladin (Dason Goldblade) ----
-        q(
-            "Paladin",
-            "Dason Goldblade",
-            "Paladin Test of Spirit",
-            "spirit",
-            "Wind Rune Lena",
-            &[("Ivory Sky Diamond", "5-SL")],
-            "Girdle of Faith",
-        ),
-        q(
-            "Paladin",
-            "Dason Goldblade",
-            "Paladin Test of Sacrifice",
-            "sacrifice",
-            "Wind Rune Ozah",
-            &[("Bixie Sword Blade", "6-BZ")],
-            "Aldryn, Blade of the Ocean",
-        ),
-        q(
-            "Paladin",
-            "Dason Goldblade",
-            "Paladin Test of Love",
-            "love",
-            "Wind Rune Geza",
-            &[("Golden Hilt", "7"), ("Sphinx Claw", "7-SotS")],
-            "Thelvorn, Blade of Light",
-        ),
-        q(
-            "Paladin",
-            "Dason Goldblade",
-            "Paladin Test of Compassion",
-            "compassion",
-            "Wind Rune Izah",
-            &[("Large Sky Diamond", "8-EoV"), ("Efreeti Zweihander", "")],
-            "Truvinan",
-        ),
-        // ---- Ranger (Ranger Spirit) ----
-        q(
-            "Ranger",
-            "Ranger Spirit",
-            "Ranger Test of Body",
-            "body",
-            "Wind Rune Meda",
-            &[("Griffon Talon", "3-Gorga")],
-            "Griffon Talon Necklace",
-        ),
-        q(
-            "Ranger",
-            "Ranger Spirit",
-            "Ranger Test of Defense",
-            "defense",
-            "Wind Rune Neza",
-            &[("Fine Velvet Cloak", "4-KoS")],
-            "Dark Cloak of the Sky",
-        ),
-        q(
-            "Ranger",
-            "Ranger Spirit",
-            "Ranger Test of The Earth",
-            "elemental earth",
-            "Wind Rune Kala",
-            &[("Spiroc Earth Totem", "5-SL")],
-            "Earthshaker's Mantle",
-        ),
-        q(
-            "Ranger",
-            "Ranger Spirit",
-            "Ranger Test of Thunder",
-            "elemental thunder",
-            "Wind Rune Azia",
-            &[("White Gold Earring", "6-BZ")],
-            "Thunderforged Earring",
-        ),
-        q(
-            "Ranger",
-            "Ranger Spirit",
-            "Ranger Test of Blade",
-            "blade",
-            "Wind Rune Ena",
-            &[
-                ("Circlet of Brambles", "7-SotS"),
-                ("Efreeti Long Sword", ""),
-            ],
-            "Arydryidriyorn",
-        ),
-        q(
-            "Ranger",
-            "Ranger Spirit",
-            "Ranger Test of Ranged Attack",
-            "ranged attack",
-            "Wind Rune Heda",
-            &[("Shimmering Pearl", "8-EoV"), ("Efreeti War Bow", "")],
-            "Windstriker",
-        ),
-        // ---- Rogue (Thalik Silenthand) ----
-        q(
-            "Rogue",
-            "Thalik Silenthand",
-            "Rogue Test of Thievery",
-            "thievery",
-            "Wind Rune Ozah",
-            &[("Inlaid Choker", "3-Gorga")],
-            "Wispy Choker of Vigor",
-        ),
-        q(
-            "Rogue",
-            "Thalik Silenthand",
-            "Rogue Test of Trickery",
-            "trickery",
-            "Wind Rune Izah",
-            &[("Sphinxian Circlet", "7-SotS")],
-            "Renard's Belt of Quickness",
-        ),
-        q(
-            "Rogue",
-            "Thalik Silenthand",
-            "Rogue Test of Silence",
-            "silence",
-            "Wind Rune Ena",
-            &[("Spiroc Sky Totem", "5-SL")],
-            "Griffon Wing Spauldors",
-        ),
-        q(
-            "Rogue",
-            "Thalik Silenthand",
-            "Rogue Test of Cunning",
-            "cunning",
-            "Wind Rune Dena",
-            &[("Jester's Mask", "4-KoS")],
-            "Crystal Mask",
-        ),
-        q(
-            "Rogue",
-            "Thalik Silenthand",
-            "Rogue Test of Stealth",
-            "stealth",
-            "Wind Rune Geza",
-            &[("Fine Wool Cloak", "6-BZ")],
-            "Scintillating Bracer of Protection",
-        ),
-        q(
-            "Rogue",
-            "Thalik Silenthand",
-            "Rogue Test of Deception",
-            "deception",
-            "Wind Rune Jaka",
-            &[("Bixie Stinger", "6-BZ"), ("Bloodsky Sapphire", "8-EoV")],
-            "Thornstinger",
-        ),
-        // ---- Shadow Knight (Sarkis Ebonblade) ----
-        q(
-            "Shadow Knight",
-            "Sarkis Ebonblade",
-            "Shadow Knight Test of Bash",
-            "bash",
-            "Wind Rune Ozah",
-            &[("Finely Crafted Amulet", "3-Gorga")],
-            "Amulet of the Sphinx Eye",
-        ),
-        q(
-            "Shadow Knight",
-            "Sarkis Ebonblade",
-            "Shadow Knight Test of Smash",
-            "smash",
-            "Wind Rune Beza",
-            &[("Silvery Ring", "4-KoS")],
-            "Crimson Ring of the Djinni",
-        ),
-        q(
-            "Shadow Knight",
-            "Sarkis Ebonblade",
-            "Shadow Knight Test of Slash",
-            "slash",
-            "Wind Rune Dena",
-            &[("Finely Woven Cloth Belt", "5-SL")],
-            "Pegasus-Hide Belt",
-        ),
-        q(
-            "Shadow Knight",
-            "Sarkis Ebonblade",
-            "Shadow Knight Test of Disempowerment",
-            "disempowerment",
-            "Wind Rune Fana",
-            &[("Rusted Pauldrons", "6-BZ")],
-            "Blood Sky Face Plate",
-        ),
-        q(
-            "Shadow Knight",
-            "Sarkis Ebonblade",
-            "Shadow Knight Test of Envenoming",
-            "envenoming",
-            "Wind Rune Heda",
-            &[("Efreeti War Shield", "")],
-            "Obtenebrate Mithril Guard",
-        ),
-        q(
-            "Shadow Knight",
-            "Sarkis Ebonblade",
-            "Shadow Knight Raising of the Dead",
-            "raising of the dead",
-            "Wind Rune Izah",
-            &[("Sphinxian Ring", "7-SotS"), ("Fae Pauldrons", "8-EoV")],
-            "Pearlescent Pauldrons",
-        ),
-        q(
-            "Shadow Knight",
-            "Sarkis Ebonblade",
-            "Shadow Knight Test of Necropotence",
-            "necropotence",
-            "Wind Rune Kala",
-            &[("Blood Sky Ruby", "8-EoV"), ("Efreeti War Axe", "")],
-            "Khyldorn the Blood Drinker",
-        ),
-        // ---- Shaman (Medicine Man Veetra) ----
-        q(
-            "Shaman",
-            "Medicine Man Veetra",
-            "Shaman Test of Might",
-            "might",
-            "Wind Rune Meda",
-            &[("Leather Cord", "3-Gorga")],
-            "Amulet of the Fang",
-        ),
-        q(
-            "Shaman",
-            "Medicine Man Veetra",
-            "Shaman Test of Health",
-            "health",
-            "Wind Rune Kala",
-            &[("Ceremonial Belt", "5-SL")],
-            "Bracelet of the Spirits",
-        ),
-        q(
-            "Shaman",
-            "Medicine Man Veetra",
-            "Shaman Test of Sight",
-            "sight",
-            "Wind Rune Beza",
-            &[("Light Damask Mantle", "5-SL")],
-            "Fairy-Hide Mantle",
-        ),
-        q(
-            "Shaman",
-            "Medicine Man Veetra",
-            "Shaman Test of Shrink",
-            "shrink",
-            "Wind Rune Ena",
-            &[("Corrosive Venom", "6-BZ"), ("Efreeti War Club", "")],
-            "Warhammer of the Wind",
-        ),
-        q(
-            "Shaman",
-            "Medicine Man Veetra",
-            "Shaman Test of Snake",
-            "snake",
-            "Wind Rune Heda",
-            &[("Bixie Essence", "6"), ("Spiritualist`s Ring", "7-SotS")],
-            "Vermilion Sky Ring",
-        ),
-        q(
-            "Shaman",
-            "Medicine Man Veetra",
-            "Shaman Test of The Witch Doctor",
-            "witch doctor",
-            "Wind Rune Geza",
-            &[("Symbol of Veeshan", "8-EoV"), ("Efreeti War Maul", "")],
-            "Garduk",
-        ),
-    ]
+    problems
 }
 
 #[cfg(test)]
@@ -1541,6 +682,7 @@ mod tests {
     #[test]
     fn the_seeded_table_matches_the_transcribed_source() {
         let q = seed_quests();
+        assert_eq!(validate(&q), Vec::<String>::new());
         assert_eq!(q.len(), 95, "every class transcribed");
 
         let by = |n: &str| q.iter().find(|d| d.name == n).unwrap().clone();
@@ -1576,6 +718,30 @@ mod tests {
             4,
             "Paladin has four quests, not six"
         );
+    }
+
+    /// What the table check refuses: each fault is named.
+    #[test]
+    fn a_bad_quest_table_is_refused_with_reasons() {
+        let mut q = seed_quests();
+        q[1].name = q[0].name.clone();
+        q[2].class = "Pirate".into();
+        q[3].giver = "Somebody Else".into();
+        q[4].rune.clear();
+        q[5].items[0].source = Some("99-Nowhere".into());
+        let problems = validate(&q);
+        for want in [
+            "named twice",
+            "\"Pirate\" is not a class",
+            "given by Somebody Else",
+            "no rune",
+            "names no island",
+        ] {
+            assert!(
+                problems.iter().any(|p| p.contains(want)),
+                "{want}: {problems:?}"
+            );
+        }
     }
 
     /// Swapping a class must not hide the sets you were part-way through
