@@ -94,26 +94,38 @@ pub struct Recipe {
     pub notes: Vec<String>,
 }
 
-/// Whether two entries describe the same way of making the same thing: one
-/// game, one product, one tradeskill, one yield, and the same components in
-/// the same quantities (in any order; names compared without case). Entries
-/// whose components are not recorded match only each other. The trivial,
-/// containers and notes are what sources disagree on for one recipe, so
-/// they do not make two.
-fn same_formula(a: &Recipe, b: &Recipe) -> bool {
-    fn parts(r: &Recipe) -> Option<Vec<(String, u32)>> {
-        r.components.as_ref().map(|cs| {
-            let mut v: Vec<(String, u32)> =
-                cs.iter().map(|c| (c.item.to_lowercase(), c.qty)).collect();
-            v.sort();
-            v
-        })
+/// What makes two entries the same way of making the same thing: one game,
+/// one product, one tradeskill, one yield, and the same components in the
+/// same quantities (in any order; names compared without case). Entries
+/// whose components are not recorded (`None`) match only each other, not
+/// one that records none (`Some` of nothing). The trivial, containers and
+/// notes are what sources disagree on for one recipe, so they do not make
+/// two.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct FormulaKey {
+    game: Game,
+    product: String,
+    skill: String,
+    yields: Option<u32>,
+    components: Option<Vec<(String, u32)>>,
+}
+
+impl FormulaKey {
+    /// `r`'s key, every name lowercased and the components sorted, once.
+    fn of(r: &Recipe) -> FormulaKey {
+        FormulaKey {
+            game: r.game,
+            product: r.product.to_lowercase(),
+            skill: r.skill.to_lowercase(),
+            yields: r.yields,
+            components: r.components.as_ref().map(|cs| {
+                let mut v: Vec<(String, u32)> =
+                    cs.iter().map(|c| (c.item.to_lowercase(), c.qty)).collect();
+                v.sort();
+                v
+            }),
+        }
     }
-    a.game == b.game
-        && a.product.to_lowercase() == b.product.to_lowercase()
-        && a.skill.to_lowercase() == b.skill.to_lowercase()
-        && a.yields == b.yields
-        && parts(a) == parts(b)
 }
 
 /// A recipe book. Read one with [`RecipeBook::parse`] or any Serde
@@ -279,19 +291,31 @@ impl RecipeBook {
     /// Fold another book's tools and recipes into this one.
     ///
     /// A recipe this book already has (the same formula: see
-    /// [`same_formula`]) is not added twice; it fills in what the one held
+    /// [`FormulaKey`]) is not added twice; it fills in what the one held
     /// lacks. Two books from different sources often list the same recipe,
     /// and a duplicate would make the product look as if it had two ways
     /// of being made, which the costing refuses to choose between.
+    ///
+    /// The recipes held are indexed by formula first, so each one coming
+    /// in is looked up rather than compared with every recipe so far: a
+    /// book of a few thousand took a noticeable part of a second to load.
+    /// New recipes go on the end in the order they come, and of two held
+    /// already with one formula the first is the one filled in.
     pub(crate) fn merge(&mut self, other: RecipeBook) {
         for t in other.tools {
             if !self.tools.contains(&t) {
                 self.tools.push(t);
             }
         }
+        let mut index: HashMap<FormulaKey, usize> =
+            HashMap::with_capacity(self.recipes.len() + other.recipes.len());
+        for (i, r) in self.recipes.iter().enumerate() {
+            index.entry(FormulaKey::of(r)).or_insert(i);
+        }
         for r in other.recipes {
-            match self.recipes.iter_mut().find(|h| same_formula(h, &r)) {
-                Some(held) => {
+            match index.entry(FormulaKey::of(&r)) {
+                std::collections::hash_map::Entry::Occupied(at) => {
+                    let held = &mut self.recipes[*at.get()];
                     if held.trivial.is_none() {
                         held.trivial = r.trivial;
                     }
@@ -306,7 +330,10 @@ impl RecipeBook {
                         }
                     }
                 }
-                None => self.recipes.push(r),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(self.recipes.len());
+                    self.recipes.push(r);
+                }
             }
         }
         self.reindex();
@@ -580,5 +607,100 @@ mod tests {
         assert_eq!(held[0].trivial, Some(54), "filled in from the second book");
         assert_eq!(held[0].containers, ["Oven"]);
         assert_eq!(b.for_game(Game::EverQuestLegends).recipes.len(), 1);
+    }
+
+    /// `n` loaves of bread, each its own product. `shout` writes the same
+    /// formulas another way: components reversed and in capitals, with a
+    /// trivial and another container.
+    fn loaves(n: usize, shout: bool) -> RecipeBook {
+        let recipes = (0..n)
+            .map(|i| {
+                let mut cs: Vec<Component> = [(format!("Flour {i}"), 1), ("Water".into(), 2)]
+                    .into_iter()
+                    .map(|(item, qty)| Component {
+                        item,
+                        qty,
+                        vendor: false,
+                    })
+                    .collect();
+                if shout {
+                    cs.reverse();
+                    cs.iter_mut().for_each(|c| c.item = c.item.to_uppercase());
+                }
+                Recipe {
+                    product: format!("Loaf {i}"),
+                    skill: "Baking".into(),
+                    game: Game::EverQuest,
+                    yields: Some(1),
+                    trivial: shout.then_some(15),
+                    containers: vec![if shout { "Oven" } else { "Mixing Bowl" }.into()],
+                    components: Some(cs),
+                    notes: Vec::new(),
+                }
+            })
+            .collect();
+        RecipeBook {
+            recipes,
+            ..Default::default()
+        }
+    }
+
+    /// Merging compared each recipe coming in with every one held, two
+    /// lowercased strings at a time: 20,000 took over ten seconds in a debug
+    /// build. Indexed, it is a few hundred milliseconds even on a slow
+    /// machine, and the result is the same: the order they came in, and an
+    /// overlapping book filling in what the first lacked.
+    #[test]
+    fn merging_a_large_book_is_not_quadratic() {
+        const N: usize = 20_000;
+        let started = std::time::Instant::now();
+        let mut b = RecipeBook::default();
+        b.merge(loaves(N, false));
+        b.merge(loaves(N, true));
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+        assert_eq!(b.recipes.len(), N, "the second book only overlaps");
+        for (i, r) in b.recipes.iter().enumerate().step_by(997) {
+            assert_eq!(r.product, format!("Loaf {i}"), "in the order given");
+            assert_eq!(r.trivial, Some(15));
+            assert_eq!(r.containers, ["Mixing Bowl", "Oven"]);
+            assert_eq!(r.components.as_ref().unwrap()[0].item, format!("Flour {i}"));
+        }
+    }
+
+    /// Unknown components and none at all are different formulas, and of
+    /// two recipes held already with one formula the first is filled in.
+    #[test]
+    fn merging_keeps_unknown_apart_from_empty_and_fills_the_first() {
+        let mut b = RecipeBook::parse(
+            r#"{"recipes":[
+                 {"product":"Rune","skill":"Research"},
+                 {"product":"Rune","skill":"Research","components":[]},
+                 {"product":"Rune","skill":"Research"}]}"#,
+        )
+        .unwrap();
+        b.merge(
+            RecipeBook::parse(
+                r#"{"recipes":[
+                     {"product":"rune","skill":"research","trivial":30},
+                     {"product":"Rune","skill":"Research","components":[],"trivial":40},
+                     {"product":"Rune","skill":"Research","yield":2}]}"#,
+            )
+            .unwrap(),
+        );
+        let got: Vec<(Option<usize>, Option<u32>, Option<u32>)> = b
+            .recipes
+            .iter()
+            .map(|r| (r.components.as_ref().map(Vec::len), r.trivial, r.yields))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (None, Some(30), None),
+                (Some(0), Some(40), None),
+                (None, None, None),
+                (None, None, Some(2)),
+            ]
+        );
     }
 }

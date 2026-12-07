@@ -88,6 +88,12 @@
   memory it was meant to bound were not; the error returned is still the
   first limit reached. Included quest lines are also gone through in place
   rather than copied whole first.
+- **Recipe books load in time proportional to their size.** Merging a book
+  compared each recipe with every one already loaded, so loading time grew
+  with the square of the book: a quarter of a second for 2,400 recipes in
+  a debug build, several seconds for tens of thousands. Recipes are now
+  looked up by formula. The merged book is the same as before, in the same
+  order.
 - **A task step is not paired with a kill from the wrong side of a clock
   change.** The kill that explains a task update, and the dialogue taken
   into a task, were found by checking only how far back they were, so when
