@@ -104,8 +104,13 @@ jobs:
         env:
           RUSTDOCFLAGS: -W missing_docs
         run: |
+          # Cargo's output is kept and its status read first: a build that
+          # fails prints no missing-doc warnings, which would count as 0.
           touch crates/*/src/lib.rs
-          n=$(cargo doc --workspace --no-deps --locked 2>&1 | grep -c 'missing documentation' || true)
+          cargo doc --workspace --no-deps --locked > "$RUNNER_TEMP/doc.log" 2>&1 \
+            || { cat "$RUNNER_TEMP/doc.log"; exit 1; }
+          # grep -c exits 1 when it counts 0; anything else is an error.
+          n=$(grep -c 'missing documentation' "$RUNNER_TEMP/doc.log") || [ "$n" = 0 ]
           max=$(cat tools/missing-docs-baseline)
           echo "undocumented public items: $n (baseline $max)"
           [ "$n" -le "$max" ]
@@ -162,8 +167,15 @@ jobs:
         run: |
           # Only these may ship. A log, a checkpoint or a settings file
           # beside the sources would fail here before it reached a registry.
+          # The list is kept and Cargo's status read first, so a failed
+          # listing is not taken for a package with nothing stray in it.
           for c in norrlog-core norrlog-api norrlog-engine; do
-            stray=$(cargo package --list --locked -p $c | grep -vE \
-              '^(src/.*\.rs|assets/.*\.(json|txt)|examples/[^/]+\.rs|tests/[^/]+\.rs|build\.rs|Cargo\.(toml|toml\.orig|lock)|\.cargo_vcs_info\.json|LICENSE|README\.md|ASSETS\.md)$' || true)
+            cargo package --list --locked -p $c > "$RUNNER_TEMP/files"
+            # grep -v exits 1 when every file is allowed; 2 is an error.
+            st=0
+            stray=$(grep -vE \
+              '^(src/.*\.rs|assets/.*\.(json|txt)|examples/[^/]+\.rs|tests/[^/]+\.rs|build\.rs|Cargo\.(toml|toml\.orig|lock)|\.cargo_vcs_info\.json|LICENSE|README\.md|ASSETS\.md)$' \
+              "$RUNNER_TEMP/files") || st=$?
+            [ "$st" -le 1 ] || exit "$st"
             if [ -n "$stray" ]; then echo "$c would ship:"; echo "$stray"; exit 1; fi
           done
