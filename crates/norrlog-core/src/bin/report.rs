@@ -93,11 +93,11 @@ fn main() -> anyhow::Result<()> {
 
     // Longest fights are the interesting ones; short trash pulls dominate by
     // count but say little.
-    let mut by_damage = encounters.clone();
-    by_damage.sort_by_key(|e| std::cmp::Reverse(e.total_damage()));
+    // Ranked by reference: the encounters are not copied to be reordered.
+    let by_damage = top_by(&encounters, 8, Encounter::total_damage);
 
     println!("\n=== top 8 encounters by total damage ===");
-    for e in by_damage.iter().take(8) {
+    for e in by_damage {
         println!(
             "\n#{}  {}  [{}]  {}s   total {} dmg",
             e.id,
@@ -189,4 +189,32 @@ fn main() -> anyhow::Result<()> {
     println!("coin                : {:.2} platinum", coin as f64 / 1000.0);
 
     Ok(())
+}
+
+/// The `n` items with the highest `key`, highest first, borrowed from
+/// `items`. Equal keys keep the order they had in `items`. Each key is
+/// computed once.
+fn top_by<T>(items: &[T], n: usize, key: impl Fn(&T) -> u64) -> Vec<&T> {
+    let mut ranked: Vec<(u64, &T)> = items.iter().map(|t| (key(t), t)).collect();
+    // Stable, so ties stay in log order.
+    ranked.sort_by_key(|(k, _)| std::cmp::Reverse(*k));
+    ranked.truncate(n);
+    ranked.into_iter().map(|(_, t)| t).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::top_by;
+
+    #[test]
+    fn top_by_ranks_by_reference_and_keeps_tie_order() {
+        // (id, damage)
+        let fights = [(1, 10), (2, 50), (3, 50), (4, 0), (5, 70), (6, 50)];
+        let top: Vec<u32> = top_by(&fights, 4, |f| f.1).iter().map(|f| f.0).collect();
+        assert_eq!(top, vec![5, 2, 3, 6]);
+        // The ranking borrows: the source is untouched and in log order.
+        assert_eq!(fights.map(|f| f.0), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(top_by(&fights, 99, |f| f.1).len(), fights.len());
+        assert!(top_by(&fights[..0], 8, |f| f.1).is_empty());
+    }
 }
