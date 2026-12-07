@@ -75,24 +75,10 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn sky_path(&self) -> Option<std::path::PathBuf> {
-        // Hand-made state, not derived: this is a correction nothing can
-        // regenerate, so it goes to the config directory rather than beside
-        // the rebuildable database. See [`Engine::with_settings_dir`].
-        self.settings_file("sky-quests.json")
-    }
-
     pub(super) fn load_sky_quests(&mut self) {
-        let Some(path) = self.sky_path() else { return };
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            // No file yet: keep the seeded table.
-            return;
-        };
-        match serde_json::from_str::<Vec<SkyQuestDef>>(&text) {
-            Ok(defs) => self.quests.sky_tracker_mut().set_definitions(defs),
-            Err(_) => {
-                eprintln!("[norrlogd] sky-quests.json is unreadable; using the built-in table")
-            }
+        // No file yet, or one that cannot be read: the seeded table.
+        if let Loaded::Read(defs) = self.load_settings::<Vec<SkyQuestDef>>("sky-quests.json") {
+            self.quests.sky_tracker_mut().set_definitions(defs);
         }
     }
 
@@ -148,13 +134,13 @@ impl Engine {
 
     /// Tick or untick a line for this character.
     pub fn set_questline_tick(&self, line: &str, on: bool) -> anyhow::Result<()> {
-        if self.questline_ticks_path().is_none() {
-            anyhow::bail!("no config directory to keep ticks in");
-        }
         // Every character's ticks share the file: read, change and write it
         // as one step, and never over a file that could not be read.
-        self.update_settings(
-            "questline-ticks.json",
+        let Some(path) = self.questline_ticks_path() else {
+            anyhow::bail!("no config directory to keep ticks in");
+        };
+        crate::settings::update(
+            &path,
             Default::default,
             |all: &mut std::collections::BTreeMap<String, std::collections::BTreeSet<String>>| {
                 let mine = all.entry(self.player.to_lowercase()).or_default();
@@ -200,32 +186,19 @@ impl Engine {
         Ok(())
     }
 
-    /// Where hand-seeded task definitions live between runs.
-    ///
-    /// Separate from the log entirely: the client never states a task's
-    /// objectives, so this is knowledge the player supplies and we must not
-    /// lose on restart.
-    pub(super) fn task_defs_path(&self) -> Option<std::path::PathBuf> {
-        // Hand-made state, not derived: this is a correction nothing can
-        // regenerate, so it goes to the config directory rather than beside
-        // the rebuildable database. See [`Engine::with_settings_dir`].
-        self.settings_file("tasks.json")
-    }
-
+    /// Hand-seeded task definitions, from `tasks.json`. Separate from the
+    /// log entirely: the client never states a task's objectives, so this
+    /// is knowledge the player supplies and must not be lost on restart.
     pub(super) fn load_task_defs(&mut self) {
-        let Some(path) = self.task_defs_path() else {
+        if self.settings_dir.is_none() {
             return;
-        };
-        let defs: Vec<TaskDef> = match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str(&text) {
-                Ok(d) => d,
-                Err(_) => {
-                    eprintln!("[norrlogd] tasks.json is unreadable; using defaults");
-                    Vec::new()
-                }
-            },
+        }
+        let defs = match self.load_settings::<Vec<TaskDef>>("tasks.json") {
+            Loaded::Read(defs) => defs,
             // No file yet: ship the known task so a fresh install is useful.
-            Err(_) => norrlog_core::task::seed_definitions(),
+            // One that cannot be read is not in effect, and the same table
+            // stands in for it until it is repaired.
+            Loaded::Absent | Loaded::Failed => norrlog_core::task::seed_definitions(),
         };
         for d in defs {
             self.quests.task_tracker_mut().define(d);

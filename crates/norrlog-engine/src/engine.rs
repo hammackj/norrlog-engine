@@ -395,6 +395,16 @@ fn is_mote(item: &str) -> bool {
 }
 
 /// Wall-clock seconds since the Unix epoch.
+/// A settings file as read at startup.
+enum Loaded<T> {
+    /// No such file (or no settings directory).
+    Absent,
+    Read(T),
+    /// There, but unreadable or not valid; recorded in the engine's
+    /// settings errors.
+    Failed,
+}
+
 fn system_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -481,6 +491,10 @@ pub struct Engine {
     /// something the log said.
     #[serde(skip)]
     settings_dir: Option<std::path::PathBuf>,
+    /// Settings files that are there but could not be read or parsed, by
+    /// file name, with why. Not saved over while they stay that way.
+    #[serde(skip)]
+    settings_errors: std::collections::BTreeMap<String, String>,
     parser: Parser,
     tracker: EncounterTracker,
     /// Your spells running on others, for the overlay's `others` panel.
@@ -849,6 +863,7 @@ impl Engine {
             log_missing: false,
             record: crate::record::Record::new(),
             settings_dir: None,
+            settings_errors: Default::default(),
             feed_zone: None,
             alerts: AlertBook::new(),
             recent_lines: VecDeque::new(),
@@ -892,7 +907,7 @@ impl Engine {
     /// where settings live in memory only. On an error the file keeps what
     /// it last held.
     fn update_settings<T>(
-        &self,
+        &mut self,
         name: &str,
         absent: impl FnOnce() -> T,
         edit: impl FnOnce(&mut T),
@@ -903,7 +918,49 @@ impl Engine {
         let Some(path) = self.settings_file(name) else {
             return Ok(None);
         };
-        crate::settings::update(&path, absent, edit).map(Some)
+        let saved = crate::settings::update(&path, absent, edit)?;
+        // It read and saved: whatever was wrong with it has been put right.
+        self.settings_errors.remove(name);
+        Ok(Some(saved))
+    }
+
+    /// Read the settings file `name` at startup. A file that is there but
+    /// cannot be read or parsed is recorded in [`Engine::settings_errors`]
+    /// rather than taken for an absent one, and the setters refuse to save
+    /// over it.
+    fn load_settings<T: serde::de::DeserializeOwned>(&mut self, name: &str) -> Loaded<T> {
+        let Some(path) = self.settings_file(name) else {
+            return Loaded::Absent;
+        };
+        let read = crate::settings::read_optional(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| {
+                t.map(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+                    .transpose()
+            });
+        match read {
+            Ok(None) => Loaded::Absent,
+            Ok(Some(v)) => Loaded::Read(v),
+            Err(e) => {
+                eprintln!(
+                    "[norrlogd] {name} cannot be read ({e}); it is left as it is and not saved over"
+                );
+                self.settings_errors.insert(name.to_string(), e);
+                Loaded::Failed
+            }
+        }
+    }
+
+    /// Settings files that are there but could not be read or parsed when
+    /// the settings directory was loaded, as (file name, why). What they
+    /// hold is not in effect, and a setter that would save over one fails
+    /// instead, so nothing in them is lost. Repairing or removing the file
+    /// is the way back; the next successful save of it clears its entry.
+    pub fn settings_errors(&self) -> Vec<(String, String)> {
+        self.settings_errors
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
     }
 
     /// Take the buff marks as `marks` says, clearing any it does not hold.
@@ -956,6 +1013,7 @@ impl Engine {
         let mut fresh = std::mem::replace(self, saved);
         self.resolver.swap_db(&mut fresh.resolver);
         self.settings_dir = fresh.settings_dir;
+        self.settings_errors = fresh.settings_errors;
         self.alerts = fresh.alerts;
         self.log_missing = fresh.log_missing;
 

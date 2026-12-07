@@ -159,6 +159,78 @@ fn processes_ticking_for_different_characters_keep_each_others() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// A settings file that could not be read was taken for an empty one, and
+/// the next edit saved over it with only that edit.
+#[test]
+fn a_malformed_settings_file_is_reported_and_not_saved_over() {
+    let d = settings_dir("malformed");
+    let p = d.join("buff-marks.json");
+    std::fs::write(&p, r#"{"shield of words": "aura", "#).unwrap();
+    let mut e = engine().with_settings_dir(Some(d.clone()));
+    let errors = e.settings_errors();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].0, "buff-marks.json");
+
+    assert!(e
+        .set_buff_mark("Spirit of Wolf", Some(BuffMark::Permanent))
+        .is_err());
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        r#"{"shield of words": "aura", "#,
+        "left as it was"
+    );
+    assert_eq!(e.settings_errors().len(), 1, "still reported");
+
+    // Recovered: the player repairs (here, removes) the file.
+    std::fs::remove_file(&p).unwrap();
+    e.set_buff_mark("Spirit of Wolf", Some(BuffMark::Permanent))
+        .unwrap();
+    assert!(e.settings_errors().is_empty());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_settings_file_is_reported_and_not_saved_over() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = settings_dir("unreadable");
+    let marks = d.join("actor-marks.json");
+    let tasks = d.join("tasks.json");
+    let held = r#"{"orrin": {"role": "player"}}"#;
+    std::fs::write(&marks, held).unwrap();
+    std::fs::write(&tasks, "[]").unwrap();
+    for p in [&marks, &tasks] {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    if std::fs::read(&marks).is_ok() {
+        // Run with the power to read anything: nothing to test.
+        std::fs::remove_dir_all(&d).unwrap();
+        return;
+    }
+    let mut e = engine().with_settings_dir(Some(d.clone()));
+    let named: Vec<String> = e.settings_errors().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(named, ["actor-marks.json", "tasks.json"]);
+
+    let player = ActorMark {
+        role: norrlog_core::roster::Role::Player,
+        owner: None,
+        merc_type: None,
+    };
+    assert!(e.set_actor_mark("Mirela", Some(player)).is_err());
+    assert!(e
+        .define_task(TaskDef {
+            name: "Gnoll Cull".into(),
+            steps: Vec::new(),
+        })
+        .is_err());
+    for p in [&marks, &tasks] {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&marks).unwrap(), held);
+    assert_eq!(std::fs::read_to_string(&tasks).unwrap(), "[]");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// Every fight summed from scratch: what the totals were before the
 /// settled sums, and what they must still equal.
 fn walked(e: &Engine) -> FightSums {

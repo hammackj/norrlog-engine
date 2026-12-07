@@ -370,20 +370,9 @@ impl Engine {
         })
     }
 
-    pub(super) fn class_modules_path(&self) -> Option<std::path::PathBuf> {
-        self.settings_file("class-modules.json")
-    }
-
     pub(super) fn load_class_modules_off(&mut self) {
-        let Some(path) = self.class_modules_path() else {
-            return;
-        };
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        match serde_json::from_str::<ClassModulesFile>(&text) {
-            Ok(s) => self.class_modules_off = s.off,
-            Err(_) => eprintln!("[norrlogd] class-modules.json is unreadable; ignoring it"),
+        if let Loaded::Read(file) = self.load_settings::<ClassModulesFile>("class-modules.json") {
+            self.class_modules_off = file.off;
         }
     }
 }

@@ -37,28 +37,13 @@ impl Engine {
         self.resolver.marks()
     }
 
-    /// Where declarations are stored between runs.
-    pub(super) fn marks_path(&self) -> Option<std::path::PathBuf> {
-        // Hand-made state, not derived: this is a correction nothing can
-        // regenerate, so it goes to the config directory rather than beside
-        // the rebuildable database. See [`Engine::with_settings_dir`].
-        self.settings_file("buff-marks.json")
-    }
-
     pub(super) fn load_marks(&mut self) {
-        let Some(path) = self.marks_path() else {
-            return;
-        };
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        let Ok(map) = serde_json::from_str::<std::collections::BTreeMap<String, BuffMark>>(&text)
-        else {
-            eprintln!("[norrlogd] buff-marks.json is unreadable; ignoring it");
-            return;
-        };
-        for (name, mark) in map {
-            self.resolver.set_mark(&name, Some(mark));
+        if let Loaded::Read(map) =
+            self.load_settings::<std::collections::BTreeMap<String, BuffMark>>("buff-marks.json")
+        {
+            for (name, mark) in map {
+                self.resolver.set_mark(&name, Some(mark));
+            }
         }
     }
 
@@ -135,15 +120,8 @@ impl Engine {
     }
 
     pub(super) fn load_actor_classes(&mut self) {
-        let Some(text) = self
-            .settings_file("actor-classes.json")
-            .and_then(|p| std::fs::read_to_string(p).ok())
-        else {
-            return;
-        };
-        match serde_json::from_str::<std::collections::BTreeMap<String, String>>(&text) {
-            Ok(map) => self.actor_classes = classes_by_name(map),
-            Err(_) => eprintln!("[norrlogd] actor-classes.json is unreadable; ignoring it"),
+        if let Loaded::Read(map) = self.load_settings("actor-classes.json") {
+            self.actor_classes = classes_by_name(map);
         }
     }
 
@@ -173,21 +151,9 @@ impl Engine {
         }
     }
 
-    pub(super) fn actor_marks_path(&self) -> Option<std::path::PathBuf> {
-        // Hand-made, like the buff marks: a correction nothing regenerates.
-        self.settings_file("actor-marks.json")
-    }
-
     pub(super) fn load_actor_marks(&mut self) {
-        let Some(path) = self.actor_marks_path() else {
-            return;
-        };
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        match serde_json::from_str(&text) {
-            Ok(map) => self.actor_marks = map,
-            Err(_) => eprintln!("[norrlogd] actor-marks.json is unreadable; ignoring it"),
+        if let Loaded::Read(map) = self.load_settings("actor-marks.json") {
+            self.actor_marks = map;
         }
     }
 }

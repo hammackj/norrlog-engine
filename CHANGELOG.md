@@ -6,6 +6,13 @@
   bar reading carried over a level-up without marking it saved, and mark it
   once the save has gone through, so a failed save is tried again.
   `take_moved_xp_bar` is unchanged.
+- **An unreadable settings file is reported and kept.** A settings file
+  that is there but cannot be read or parsed is no longer taken for an
+  absent one: `Engine::settings_errors()` (new) lists it with the reason,
+  and a setter that would save over it fails, leaving the file as it was,
+  until it is repaired or removed. Before, the next edit replaced it with
+  only that edit; an unreadable `tasks.json` was also replaced by the
+  seeded table.
 - **Engines sharing a settings directory keep each other's edits.** Each
   setter (`set_buff_mark`, `set_actor_mark`, `set_actor_class`,
   `set_class_module`, `define_task`, `define_sky_quest`,
