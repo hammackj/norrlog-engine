@@ -855,6 +855,169 @@ pub struct ObservedRecipe {
     pub unpriced: Vec<String>,
 }
 
+impl ObservedRecipe {
+    /// What one character's tradeskill report says was made: a costed row
+    /// for each product whose components were seen going in, and a
+    /// `combines` row (costed 0) for everything else made, in a stable
+    /// order. Successes, failures and skill-ups come from the report's
+    /// crafts, matched on product and skill, case aside: Water Flask comes
+    /// out of Brewing and out of Pottery, and the two stay apart.
+    ///
+    /// One report, never a sum: the costs are one character's averages.
+    pub fn from_report(report: &crate::tradeskill::TradeskillReport) -> Vec<ObservedRecipe> {
+        use std::collections::{HashMap, HashSet};
+        let skill_of = |c: &crate::tradeskill::CraftRecord| c.skill.clone().unwrap_or_default();
+        let key = |item: &str, skill: &str| (item.to_lowercase(), skill.to_lowercase());
+        let mut attempts: HashMap<(String, String), (u64, u64, u64)> = HashMap::new();
+        for c in &report.crafts {
+            let e = attempts.entry(key(&c.item, &skill_of(c))).or_default();
+            e.0 += c.successes as u64;
+            e.1 += c.failures as u64;
+            e.2 += c.skill_ups as u64;
+        }
+        let mut out = Vec::new();
+        let mut costed: HashSet<(String, String)> = HashSet::new();
+        for c in &report.costs {
+            // Nothing seen going in: the craft record says it all, below.
+            if c.components.is_empty() {
+                continue;
+            }
+            let skill = c.skill.clone().unwrap_or_default();
+            let k = key(&c.item, &skill);
+            let (successes, failures, skill_ups) = attempts.get(&k).copied().unwrap_or_default();
+            costed.insert(k);
+            out.push(ObservedRecipe {
+                product: c.item.clone(),
+                skill,
+                basis: format!("{:?}", c.basis).to_lowercase(),
+                combines: c.combines,
+                costed: c.costed,
+                successes,
+                failures,
+                skill_ups,
+                components: c
+                    .components
+                    .iter()
+                    .map(|x| ObservedComponent {
+                        item: x.item.clone(),
+                        per_combine: x.per_combine,
+                        seen_in: x.seen_in,
+                    })
+                    .collect(),
+                unpriced: c.unpriced.clone(),
+            });
+        }
+        let mut plain: Vec<_> = report
+            .crafts
+            .iter()
+            .filter(|c| !c.item.trim().is_empty())
+            .filter(|c| !costed.contains(&key(&c.item, &skill_of(c))))
+            .collect();
+        // `crafts` comes out of a map; one log should make one bundle.
+        plain.sort_by(|a, b| skill_of(a).cmp(&skill_of(b)).then(a.item.cmp(&b.item)));
+        for c in plain {
+            out.push(ObservedRecipe {
+                product: c.item.clone(),
+                skill: skill_of(c),
+                basis: "combines".into(),
+                combines: c.attempts() as u64,
+                costed: 0,
+                successes: c.successes as u64,
+                failures: c.failures as u64,
+                skill_ups: c.skill_ups as u64,
+                components: Vec::new(),
+                unpriced: Vec::new(),
+            });
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod observed_recipe_tests {
+    use super::*;
+    use crate::tradeskill::{CostBasis, CostComponent, CraftRecord, RecipeCost};
+
+    fn craft(item: &str, skill: Option<&str>, s: u32, f: u32, ups: u32) -> CraftRecord {
+        CraftRecord {
+            item: item.into(),
+            skill: skill.map(Into::into),
+            successes: s,
+            failures: f,
+            last_attempt: 0,
+            skill_ups: ups,
+        }
+    }
+
+    #[test]
+    fn costed_rows_then_the_rest_made() {
+        let mut report = crate::tradeskill::TradeskillTracker::new().report();
+        report.crafts = vec![
+            craft("Water Flask", Some("Pottery"), 2, 1, 1),
+            craft("Water Flask", Some("Brewing"), 4, 0, 0),
+            craft("Metal Bits", Some("Smithing"), 10, 2, 3),
+            craft(" ", None, 1, 0, 0),
+        ];
+        report.costs = vec![
+            RecipeCost {
+                item: "metal bits".into(),
+                skill: Some("smithing".into()),
+                basis: CostBasis::Observed,
+                unit_copper: 0,
+                total_copper: 0,
+                components: vec![CostComponent {
+                    item: "Small Piece of Ore".into(),
+                    per_combine: 2.0,
+                    seen_in: 12,
+                    copper: 0,
+                }],
+                costed: 12,
+                combines: 12,
+                unpriced: vec!["Small Piece of Ore".into()],
+            },
+            RecipeCost {
+                item: "Water Flask".into(),
+                skill: Some("Brewing".into()),
+                basis: CostBasis::Recipe,
+                unit_copper: 0,
+                total_copper: 0,
+                components: vec![],
+                costed: 0,
+                combines: 4,
+                unpriced: vec![],
+            },
+        ];
+        let rows = ObservedRecipe::from_report(&report);
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.product.as_str(),
+                    r.skill.as_str(),
+                    r.basis.as_str(),
+                    r.combines,
+                    r.costed,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("metal bits", "smithing", "observed", 12, 12),
+                ("Water Flask", "Brewing", "combines", 4, 0),
+                ("Water Flask", "Pottery", "combines", 3, 0),
+            ]
+        );
+        // Counts matched on product and skill, case aside.
+        assert_eq!(
+            (rows[0].successes, rows[0].failures, rows[0].skill_ups),
+            (10, 2, 3)
+        );
+        assert_eq!(rows[0].components[0].per_combine, 2.0);
+        assert_eq!(rows[2].skill_ups, 1);
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ObservedComponent {
     pub item: String,

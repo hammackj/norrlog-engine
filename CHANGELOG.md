@@ -8,6 +8,10 @@
   it knew an AA's recast only once the game had said "You can use the
   ability … again in" after a use. A recast learnt in play still wins.
   `Engine::played_class` says which class the panel is for.
+- **`ObservedRecipe::from_report`** turns one tradeskill report into a
+  bundle's observed recipes: costed rows, then a `combines` row for the
+  rest made. It moved here from eqldb's export so Norrlog's bundles and
+  eqldb build them the same way.
 
 ## 0.3.1 (2026-12-07)
 
