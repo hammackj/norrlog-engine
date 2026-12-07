@@ -712,3 +712,62 @@ fn a_drop_sold_or_transmuted_on_pickup_is_not_held() {
         "transmuted"
     );
 }
+
+/// Two complete Sky turn-ins in one second reach history as two.
+#[test]
+fn sky_turn_ins_in_one_second_reach_history_as_two() {
+    let mut e = engine();
+    for _ in 0..2 {
+        for i in ["Wind Rune Izah", "Storm Sky Opal", "Efreeti Scimitar"] {
+            e.push_line(&format!(
+                "[Tue Jul 28 14:00:00 2026] You offered 1 {i} to Strandar Pinemist."
+            ));
+        }
+        e.push_line("[Tue Jul 28 14:00:00 2026] You complete the trade with Strandar Pinemist.");
+    }
+    let live = e.sky_turn_ins();
+    assert_eq!(
+        live.iter().map(|r| r.occurrence).collect::<Vec<_>>(),
+        [0, 1],
+        "{live:?}"
+    );
+    let r = e.sky_report();
+    let nature = r
+        .quests
+        .iter()
+        .find(|q| q.name == "Druid Test of Nature")
+        .unwrap();
+    assert_eq!(nature.completed, 2);
+}
+
+/// Stored history and the live log merge their counts and their newest
+/// times separately: the higher count, and the later time.
+#[test]
+fn stored_sky_turn_ins_keep_the_newest_time() {
+    let mut e = engine();
+    for l in [
+        "[Tue Jul 28 14:00:00 2026] You offered 1 Wind Rune Izah to Strandar Pinemist.",
+        "[Tue Jul 28 14:00:00 2026] You offered 1 Storm Sky Opal to Strandar Pinemist.",
+        "[Tue Jul 28 14:00:00 2026] You offered 1 Efreeti Scimitar to Strandar Pinemist.",
+        "[Tue Jul 28 14:00:01 2026] You complete the trade with Strandar Pinemist.",
+    ] {
+        e.push_line(l);
+    }
+    let at = e.sky_turn_ins()[0].at;
+    let merged = |count: u32, last: i64| {
+        let mut r = e.sky_report();
+        Engine::apply_stored_turn_ins(&mut r, &[("Druid Test of Nature".into(), count, last)]);
+        let q = r
+            .quests
+            .into_iter()
+            .find(|q| q.name == "Druid Test of Nature")
+            .unwrap();
+        (q.completed, q.last_completed)
+    };
+    // History knows more turn-ins, all older: its count, the live time.
+    assert_eq!(merged(3, at - 1000), (3, Some(at)));
+    // The same count, a newer stored time: the newer time.
+    assert_eq!(merged(1, at + 1000), (1, Some(at + 1000)));
+    // History knows less and older: the live count and time stand.
+    assert_eq!(merged(0, at - 1000), (1, Some(at)));
+}

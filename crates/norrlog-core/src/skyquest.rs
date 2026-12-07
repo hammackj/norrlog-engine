@@ -214,6 +214,25 @@ pub struct IslandProgress {
     pub items_wanted: u32,
 }
 
+/// One Sky turn-in, as a record for history kept outside the log.
+///
+/// `(quest, at, occurrence)` identifies it. Two complete turn-ins of the
+/// same quest can land in the same second, so the time alone is not enough:
+/// `occurrence` numbers them within that second, from 0, in log order.
+/// Parsing the same log again yields the same records, so a store keyed on
+/// all three can take them again without counting anything twice.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SkyTurnIn {
+    /// The quest's name, as in [`SkyQuestDef::name`].
+    pub quest: String,
+    /// When the trade closed, as a log timestamp.
+    pub at: i64,
+    /// Which turn-in of `quest` in second `at` this is, from 0. Records kept
+    /// before there was one read as 0.
+    #[serde(default)]
+    pub occurrence: u32,
+}
+
 /// A line a quest giver said.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GiverLine {
@@ -254,6 +273,8 @@ pub struct SkyTracker {
     /// Quest name to (times completed, last completion).
     completions: HashMap<String, (u32, i64)>,
     /// Quest name to every turn-in time, so the record can outlive the log.
+    /// One entry per turn-in, in log order: a time appears more than once
+    /// when the quest was turned in more than once that second.
     turn_in_times: HashMap<String, Vec<i64>>,
     /// Lowercased boss name to (kills, last kill).
     boss_kills: HashMap<String, (u32, i64)>,
@@ -326,12 +347,28 @@ impl SkyTracker {
         }
     }
 
-    /// Every turn-in seen, as (quest, when), for persisting.
-    pub fn turn_in_log(&self) -> Vec<(String, i64)> {
-        self.turn_in_times
-            .iter()
-            .flat_map(|(q, ts)| ts.iter().map(move |t| (q.clone(), *t)))
-            .collect()
+    /// Every turn-in seen, for persisting, ordered by quest, time and
+    /// occurrence.
+    ///
+    /// Turn-ins of one quest in the same second are kept apart by
+    /// [`SkyTurnIn::occurrence`], so a store keyed on the time alone no
+    /// longer has to fold them into one.
+    pub fn turn_in_log(&self) -> Vec<SkyTurnIn> {
+        let mut log: Vec<SkyTurnIn> = Vec::new();
+        for (quest, times) in &self.turn_in_times {
+            let mut seen: HashMap<i64, u32> = HashMap::new();
+            for at in times {
+                let n = seen.entry(*at).or_insert(0);
+                log.push(SkyTurnIn {
+                    quest: quest.clone(),
+                    at: *at,
+                    occurrence: *n,
+                });
+                *n = n.saturating_add(1);
+            }
+        }
+        log.sort();
+        log
     }
 
     pub fn definitions(&self) -> &[SkyQuestDef] {
@@ -466,11 +503,10 @@ impl SkyTracker {
             let name = d.name.clone();
             let e = self.completions.entry(name.clone()).or_insert((0, 0));
             e.0 = e.0.saturating_add(1);
-            e.1 = timestamp;
-            let ts = self.turn_in_times.entry(name).or_default();
-            if !ts.contains(&timestamp) {
-                ts.push(timestamp);
-            }
+            e.1 = e.1.max(timestamp);
+            // Every turn-in, a second's second one included: the
+            // completion count above has it, and history must too.
+            self.turn_in_times.entry(name).or_default().push(timestamp);
         }
     }
 
@@ -1109,7 +1145,7 @@ mod tests {
         }
         let log = t.turn_in_log();
         assert_eq!(log.len(), 2);
-        assert!(log.iter().all(|(n, _)| n == "Druid Test of Nature"));
+        assert!(log.iter().all(|r| r.quest == "Druid Test of Nature"));
         assert_eq!(
             t.report(&[])
                 .quests
@@ -1202,6 +1238,44 @@ mod tests {
         old.on_trade_complete(2000, "Strandar Pinemist");
         old.on_loot("Wind Rune Izah", 1);
         assert_eq!(held(&old), 2);
+    }
+
+    /// Two complete turn-ins in the same second are two in history too, told
+    /// apart so a store keyed on the record keeps both and a replay adds none.
+    #[test]
+    fn turn_ins_in_the_same_second_stay_distinct_in_history() {
+        let mut t = SkyTracker::new();
+        for _ in 0..2 {
+            for i in ["Wind Rune Izah", "Storm Sky Opal", "Efreeti Scimitar"] {
+                t.on_loot(i, 1);
+                t.on_offer("Strandar Pinemist", i, 1);
+            }
+            t.on_trade_complete(3000, "Strandar Pinemist");
+        }
+        let nature = |t: &SkyTracker| {
+            t.report(&[])
+                .quests
+                .into_iter()
+                .find(|q| q.name == "Druid Test of Nature")
+                .unwrap()
+        };
+        assert_eq!(nature(&t).completed, 2);
+        let log = t.turn_in_log();
+        let at = |o| SkyTurnIn {
+            quest: "Druid Test of Nature".into(),
+            at: 3000,
+            occurrence: o,
+        };
+        assert_eq!(log, vec![at(0), at(1)]);
+        // Read back from a store, which keeps them as a set: still two.
+        let stored: std::collections::BTreeSet<SkyTurnIn> =
+            log.iter().chain(t.turn_in_log().iter()).cloned().collect();
+        assert_eq!(stored.len(), 2, "a replay adds nothing");
+
+        // A record kept before occurrences existed reads as the first.
+        let old: SkyTurnIn =
+            serde_json::from_str(r#"{"quest":"Druid Test of Nature","at":3000}"#).unwrap();
+        assert_eq!(old, at(0));
     }
 
     /// A trade backed out of must not consume anything.

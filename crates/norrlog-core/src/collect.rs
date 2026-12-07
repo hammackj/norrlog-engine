@@ -2092,7 +2092,7 @@ impl QuestCollector {
         self.sky.report_for(active, played)
     }
 
-    pub fn turn_in_log(&self) -> Vec<(String, i64)> {
+    pub fn turn_in_log(&self) -> Vec<crate::skyquest::SkyTurnIn> {
         self.sky.turn_in_log()
     }
 }

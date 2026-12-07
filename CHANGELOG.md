@@ -24,6 +24,20 @@
   next edit of that file, over what the file then holds; for an entry the
   engine changed its edit wins, and every other entry keeps what the file
   holds. `Engine::with_settings_dir` documents the rule.
+- **Sky turn-ins in the same second are kept apart, and the newest
+  turn-in time no longer goes backwards.** `SkyTracker::turn_in_log`,
+  `QuestCollector::turn_in_log` and `Engine::sky_turn_ins` now return
+  `SkyTurnIn` records (quest, time and `occurrence`, which numbers the
+  turn-ins of one quest within a second from 0) instead of
+  `(quest, time)` pairs. Before, two complete turn-ins of a quest in one
+  second counted two live but were recorded once, so history kept one.
+  Parsing the same log again gives the same records, so a store keyed on
+  all three still takes them idempotently; a record without an
+  `occurrence` reads as 0. `Engine::apply_stored_turn_ins` now takes the
+  higher count and the later time separately: before, a stored count
+  higher than the log's replaced the log's newer time with the stored
+  older one, and with equal counts a newer stored time was ignored.
+
 - **A Sky item looted after a hand-in reads as held, even when the log
   starts with the hand-in.** A log that begins mid-session can show a
   turn-in of items looted before it started; held was looted less handed

@@ -3,24 +3,31 @@
 use super::*;
 
 impl Engine {
-    /// Plane of Sky quest progress, flagged against the character's classes.
     /// Sky turn-ins seen in this log, for the history database.
-    pub fn sky_turn_ins(&self) -> Vec<(String, i64)> {
+    ///
+    /// Each is identified by quest, time and
+    /// [`occurrence`](norrlog_core::skyquest::SkyTurnIn::occurrence): turn-ins
+    /// of one quest in the same second are told apart, and the same log
+    /// parsed again gives the same records.
+    pub fn sky_turn_ins(&self) -> Vec<norrlog_core::skyquest::SkyTurnIn> {
         self.quests.sky_tracker().turn_in_log()
     }
 
     /// Fold stored turn-in counts into a report.
     ///
-    /// The tracker only knows the log in front of it. Counts kept in history
-    /// span every log ever parsed, so where history knows more it wins — a
-    /// quest turned in five times last week should not read as new because
-    /// the log rotated.
+    /// `stored` is (quest, count, most recent) per quest. The tracker only
+    /// knows the log in front of it. Counts kept in history span every log
+    /// ever parsed, so where history knows more it wins — a quest turned in
+    /// five times last week should not read as new because the log rotated.
+    ///
+    /// The count and the most recent time are merged separately: the higher
+    /// count, and the later time, whichever side each comes from.
     pub fn apply_stored_turn_ins(report: &mut SkyReport, stored: &[(String, u32, i64)]) {
         for q in report.quests.iter_mut() {
             if let Some((_, count, last)) = stored.iter().find(|(n, _, _)| n == &q.name) {
-                if *count > q.completed {
-                    q.completed = *count;
-                    q.last_completed = Some(*last);
+                q.completed = q.completed.max(*count);
+                if *count > 0 {
+                    q.last_completed = q.last_completed.max(Some(*last));
                 }
             }
         }
