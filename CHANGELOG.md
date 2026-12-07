@@ -13,7 +13,6 @@
   opened on that directory would have, the built-in defaults where there
   is no file; its errors and unsaved edits are dropped, and nothing is
   written to either directory.
-
 - **A settings edit that failed to save is saved with the next one.** When
   a setter (`set_buff_mark`, `set_actor_mark`, `set_actor_class`,
   `set_class_module`, `define_task`, `define_sky_quest`) could not save,
@@ -31,7 +30,6 @@
   a completion. Readiness now hands what is held out to the rows in turn,
   and a turn-in completes the quest only when the quantities handed over,
   summed across stacks and offers, cover every row.
-
 - **Sky turn-ins in the same second are kept apart, and the newest
   turn-in time no longer goes backwards.** `SkyTracker::turn_in_log`,
   `QuestCollector::turn_in_log` and `Engine::sky_turn_ins` now return
@@ -45,7 +43,6 @@
   higher count and the later time separately: before, a stored count
   higher than the log's replaced the log's newer time with the stored
   older one, and with equal counts a newer stored time was ignored.
-
 - **A Sky item looted after a hand-in reads as held, even when the log
   starts with the hand-in.** A log that begins mid-session can show a
   turn-in of items looted before it started; held was looted less handed
@@ -63,7 +60,6 @@
   through together, so what is held counts once toward all of them, and a
   quest line two of them include is asked for once. Before, the first row
   for an item name hid every later one, whatever its source or quest.
-
 - **Quest alternatives use only what the one taken needs.** Each
   alternative ("any one of these") is now checked against the items there
   are before any of them, and only the one taken keeps the items it uses
@@ -73,14 +69,12 @@
   for "A or B, then B" still asked for another B, and one alternative done
   removed every shopping row named like another alternative, including an
   earlier line's that still needed it.
-
 - **Large quest item counts no longer overflow.** When several lines ask
   for the same item from the same place, their counts are summed wide and
   a `Need` row's `count` and `have` stay at `u32::MAX` when the total is
   larger; a report's `leaves` totals do the same. Before, the sum
   panicked in a debug build and wrapped to a small number in a release
   one.
-
 - **The quest line budget holds after the depth limit.** `evaluate` and
   `evaluate_within` stop going through a quest line once `Limits::lines`
   lines are made, whichever limit was reached first. Before, a line cut
