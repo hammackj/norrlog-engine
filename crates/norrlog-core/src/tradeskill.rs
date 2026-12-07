@@ -537,10 +537,15 @@ pub struct TradeskillTracker {
     /// Components announced before the combine that ate them — the success
     /// ordering — waiting for it to be named: (second, component key, qty).
     pending_components: Vec<(i64, String, u64)>,
-    /// Recipes known independently of the log. Built in, so a checkpoint
-    /// leaves it out and takes the embedded one back.
-    #[serde(skip, default = "RecipeBook::embedded")]
-    book: &'static RecipeBook,
+    /// The game whose recipes this tracker reads: see
+    /// [`RecipeBook::embedded_for`]. Kept in a checkpoint, so the book
+    /// taken back on restore is that game's.
+    #[serde(default)]
+    book_game: crate::game::Game,
+    /// A book given explicitly ([`TradeskillTracker::with_book`]), in place
+    /// of the game's. Not kept in a checkpoint.
+    #[serde(skip)]
+    given_book: Option<&'static RecipeBook>,
 }
 
 impl Default for TradeskillTracker {
@@ -550,15 +555,28 @@ impl Default for TradeskillTracker {
 }
 
 impl TradeskillTracker {
+    /// A tracker reading every game's recipes. Prefer
+    /// [`TradeskillTracker::for_game`] when the game is known.
     pub fn new() -> Self {
-        Self::with_book(RecipeBook::embedded())
+        Self::for_game(crate::game::Game::Unknown)
+    }
+
+    /// A tracker reading `game`'s recipes only
+    /// ([`RecipeBook::embedded_for`]), so a recipe of the other game never
+    /// attributes or prices a combine.
+    pub fn for_game(game: crate::game::Game) -> Self {
+        let mut t = Self::with_book(RecipeBook::embedded_for(game));
+        t.given_book = None;
+        t.book_game = game;
+        t
     }
 
     /// A tracker reading a particular recipe book, for tests that need to
     /// control what is known in advance.
     pub fn with_book(book: &'static RecipeBook) -> Self {
         let mut t = TradeskillTracker {
-            book,
+            book_game: crate::game::Game::Unknown,
+            given_book: Some(book),
             pending_components: Vec::new(),
             timeline: HashMap::new(),
             attempts: Vec::new(),
@@ -586,6 +604,12 @@ impl TradeskillTracker {
         t
     }
 
+    /// The recipe book this tracker reads.
+    fn book(&self) -> &'static RecipeBook {
+        self.given_book
+            .unwrap_or_else(|| RecipeBook::embedded_for(self.book_game))
+    }
+
     /// Declare which tradeskill a recipe belongs to.
     ///
     /// Takes precedence over inference, and applies retroactively to attempts
@@ -605,7 +629,7 @@ impl TradeskillTracker {
         // the same line it uses for what you made. Counting it would invent a
         // combine, and — because it would become the most recent one — would
         // hand the real combine's components to the tool as well.
-        if self.book.is_tool(item) {
+        if self.book().is_tool(item) {
             return;
         }
 
@@ -1234,7 +1258,7 @@ impl TradeskillTracker {
             if costs.iter().any(|x| x.item.to_lowercase() == *key) {
                 continue;
             }
-            let mut recipes = self.book.recipes_for(key);
+            let mut recipes = self.book().recipes_for(key);
             let (Some(recipe), None) = (recipes.next(), recipes.next()) else {
                 continue;
             };
@@ -1245,7 +1269,7 @@ impl TradeskillTracker {
             let mut unpriced: Vec<String> = Vec::new();
             for comp in components {
                 // A tool is handed back, not consumed, so it is not a cost.
-                if self.book.is_tool(&comp.item) {
+                if self.book().is_tool(&comp.item) {
                     continue;
                 }
                 match self.prices.get(&comp.item.to_lowercase()) {
@@ -1674,6 +1698,60 @@ mod tests {
             !priced,
             "the book lists many recipes for it; none can be assumed"
         );
+    }
+
+    /// Two trackers for different games in one process, on the one
+    /// embedded book: Water Flask is a classic EverQuest recipe, so only the
+    /// EverQuest tracker credits it to Brewing. A Legends engine used to,
+    /// from the same process-wide book. A checkpoint keeps the scope.
+    #[test]
+    fn trackers_for_two_games_read_their_own_recipes() {
+        use crate::game::Game;
+        let skill = |t: &TradeskillTracker| {
+            t.report()
+                .crafts
+                .iter()
+                .find(|c| c.item == "Water Flask")
+                .and_then(|c| c.skill.clone())
+        };
+        let mut legends = TradeskillTracker::for_game(Game::EverQuestLegends);
+        let mut eq = TradeskillTracker::for_game(Game::EverQuest);
+        for t in [&mut legends, &mut eq] {
+            t.on_craft(100, "Water Flask", true);
+        }
+        assert_eq!(skill(&legends), None);
+        assert_eq!(skill(&eq).as_deref(), Some("Brewing"));
+
+        let elixir = |t: &mut TradeskillTracker| {
+            t.on_purchase(50, "Violet Tri-Tube Sap", 100, 32_700);
+            t.on_purchase(50, "Duskglow Vine", 100, 32_700);
+            t.on_craft(200, "Elixir of Greater Concentration", true);
+            t.report().costs.len()
+        };
+        let restore = |t: &TradeskillTracker| -> TradeskillTracker {
+            serde_json::from_str(&serde_json::to_string(t).unwrap()).unwrap()
+        };
+        assert_eq!(elixir(&mut restore(&eq)), 1, "priced from the classic book");
+        assert_eq!(
+            elixir(&mut restore(&legends)),
+            0,
+            "a classic recipe does not price a Legends combine after a restore"
+        );
+    }
+
+    /// The same recipe from a local book and a site's book is one recipe,
+    /// so the costing still has exactly one to price from.
+    #[test]
+    fn a_recipe_in_two_books_is_still_priced_from_the_book() {
+        let one = r#"{"recipes":[{"product":"Widget","skill":"Blacksmithing",
+            "game":"everquest","components":[{"item":"Water Flask","qty":2}]}]}"#;
+        let mut book = RecipeBook::parse(one).unwrap();
+        book.merge(RecipeBook::parse(one).unwrap());
+        let book: &'static RecipeBook = Box::leak(Box::new(book));
+        let mut t = TradeskillTracker::with_book(book);
+        t.on_purchase(50, "Water Flask", 10, 2000);
+        t.on_craft(100, "Widget", true);
+        assert_eq!(t.report().costs[0].unit_copper, 400);
     }
 
     /// A tool is handed back, so it is not part of what a combine costs even

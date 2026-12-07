@@ -94,6 +94,28 @@ pub struct Recipe {
     pub notes: Vec<String>,
 }
 
+/// Whether two entries describe the same way of making the same thing: one
+/// game, one product, one tradeskill, one yield, and the same components in
+/// the same quantities (in any order; names compared without case). Entries
+/// whose components are not recorded match only each other. The trivial,
+/// containers and notes are what sources disagree on for one recipe, so
+/// they do not make two.
+fn same_formula(a: &Recipe, b: &Recipe) -> bool {
+    fn parts(r: &Recipe) -> Option<Vec<(String, u32)>> {
+        r.components.as_ref().map(|cs| {
+            let mut v: Vec<(String, u32)> =
+                cs.iter().map(|c| (c.item.to_lowercase(), c.qty)).collect();
+            v.sort();
+            v
+        })
+    }
+    a.game == b.game
+        && a.product.to_lowercase() == b.product.to_lowercase()
+        && a.skill.to_lowercase() == b.skill.to_lowercase()
+        && a.yields == b.yields
+        && parts(a) == parts(b)
+}
+
 /// A recipe book. Read one with [`RecipeBook::parse`] or any Serde
 /// deserializer; both build the same book, with the tools lowercased and the
 /// product index made.
@@ -220,14 +242,73 @@ impl RecipeBook {
         })
     }
 
+    /// [`RecipeBook::embedded`] narrowed to the recipes of one game, for
+    /// attributing and costing that game's combines. Every tool is kept.
+    /// [`Game::Unknown`] is the whole book, every game's recipes in it.
+    pub fn embedded_for(game: Game) -> &'static RecipeBook {
+        static EVERQUEST: OnceLock<RecipeBook> = OnceLock::new();
+        static LEGENDS: OnceLock<RecipeBook> = OnceLock::new();
+        let cell = match game {
+            Game::EverQuest => &EVERQUEST,
+            Game::EverQuestLegends => &LEGENDS,
+            Game::Unknown => return RecipeBook::embedded(),
+        };
+        cell.get_or_init(|| RecipeBook::embedded().for_game(game))
+    }
+
+    /// This book with only `game`'s recipes ([`Game::Unknown`]: all of
+    /// them), indexed on its own: a product one game makes in Baking is
+    /// not attributed for the other, and two games disagreeing on a
+    /// product no longer leave it unattributed in both.
+    pub fn for_game(&self, game: Game) -> RecipeBook {
+        let mut b = RecipeBook {
+            note: self.note.clone(),
+            tools: self.tools.clone(),
+            recipes: self
+                .recipes
+                .iter()
+                .filter(|r| game == Game::Unknown || r.game == game)
+                .cloned()
+                .collect(),
+            skill_by_product: HashMap::new(),
+        };
+        b.reindex();
+        b
+    }
+
     /// Fold another book's tools and recipes into this one.
-    fn merge(&mut self, other: RecipeBook) {
+    ///
+    /// A recipe this book already has (the same formula: see
+    /// [`same_formula`]) is not added twice; it fills in what the one held
+    /// lacks. Two books from different sources often list the same recipe,
+    /// and a duplicate would make the product look as if it had two ways
+    /// of being made, which the costing refuses to choose between.
+    pub(crate) fn merge(&mut self, other: RecipeBook) {
         for t in other.tools {
             if !self.tools.contains(&t) {
                 self.tools.push(t);
             }
         }
-        self.recipes.extend(other.recipes);
+        for r in other.recipes {
+            match self.recipes.iter_mut().find(|h| same_formula(h, &r)) {
+                Some(held) => {
+                    if held.trivial.is_none() {
+                        held.trivial = r.trivial;
+                    }
+                    for c in r.containers {
+                        if !held.containers.contains(&c) {
+                            held.containers.push(c);
+                        }
+                    }
+                    for n in r.notes {
+                        if !held.notes.contains(&n) {
+                            held.notes.push(n);
+                        }
+                    }
+                }
+                None => self.recipes.push(r),
+            }
+        }
         self.reindex();
     }
 
@@ -438,5 +519,66 @@ mod tests {
         assert_eq!(b.skill_for("x"), Some("Brewing"));
         assert_eq!(b.skill_for("y"), Some("Pottery"));
         assert!(b.is_tool("spit"));
+    }
+
+    /// A product one game makes in Baking and the other in Brewing: each
+    /// game's book attributes its own, where one book for both left it
+    /// unattributed everywhere, and a product only one game has is not
+    /// attributed in the other.
+    #[test]
+    fn recipes_are_scoped_to_their_game() {
+        let b = RecipeBook::parse(
+            r#"{"recipes":[
+                 {"product":"Spiced Bread","skill":"Baking","game":"everquest"},
+                 {"product":"Spiced Bread","skill":"Brewing","game":"everquest-legends"},
+                 {"product":"Clay Jar","skill":"Pottery","game":"everquest-legends"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(b.skill_for("Spiced Bread"), None, "both games together");
+        let eq = b.for_game(Game::EverQuest);
+        assert_eq!(eq.skill_for("Spiced Bread"), Some("Baking"));
+        assert_eq!(eq.skill_for("Clay Jar"), None);
+        assert_eq!(eq.recipes_for("Clay Jar").count(), 0);
+        let legends = b.for_game(Game::EverQuestLegends);
+        assert_eq!(legends.skill_for("Spiced Bread"), Some("Brewing"));
+        assert_eq!(legends.skill_for("Clay Jar"), Some("Pottery"));
+        assert_eq!(b.for_game(Game::Unknown).recipes.len(), 3);
+    }
+
+    /// Two books listing one recipe (a local collector's and a site's)
+    /// give one recipe, not two the costing cannot choose between. A real
+    /// alternative, and the same formula in the other game, stay apart.
+    #[test]
+    fn the_same_formula_from_two_books_is_kept_once() {
+        let local = RecipeBook::parse(
+            r#"{"recipes":[{"product":"Spiced Bread","skill":"Baking","game":"everquest",
+                 "components":[{"item":"Flour","qty":1},{"item":"Spice","qty":2}]}]}"#,
+        )
+        .unwrap();
+        let site = RecipeBook::parse(
+            r#"{"recipes":[
+                 {"product":"spiced bread","skill":"baking","game":"everquest","trivial":54,
+                  "containers":["Oven"],
+                  "components":[{"item":"spice","qty":2},{"item":"flour","qty":1}]},
+                 {"product":"Spiced Bread","skill":"Baking","game":"everquest",
+                  "components":[{"item":"Flour","qty":1},{"item":"Pepper","qty":1}]},
+                 {"product":"Spiced Bread","skill":"Baking","game":"everquest-legends",
+                  "components":[{"item":"Flour","qty":1},{"item":"Spice","qty":2}]}]}"#,
+        )
+        .unwrap();
+        let mut b = RecipeBook::default();
+        b.merge(local);
+        b.merge(site);
+        assert_eq!(b.recipes.len(), 3);
+        let eq = b.for_game(Game::EverQuest);
+        let held: Vec<&Recipe> = eq.recipes_for("Spiced Bread").collect();
+        assert_eq!(
+            held.len(),
+            2,
+            "the shared formula once, and the alternative"
+        );
+        assert_eq!(held[0].trivial, Some(54), "filled in from the second book");
+        assert_eq!(held[0].containers, ["Oven"]);
+        assert_eq!(b.for_game(Game::EverQuestLegends).recipes.len(), 1);
     }
 }

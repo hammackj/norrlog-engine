@@ -67,6 +67,16 @@
   offered to that NPC. `SkyTracker::on_offer`, `questline::Evidence::on_offer`
   and `NpcTracker::on_offer` take the NPC first;
   `Evidence::on_trade_complete` takes it too. Each has a new `clear_offers`.
+- **Recipes are read for the game being played.** `TradeskillTracker::for_game`
+  and `RecipeBook::embedded_for` / `RecipeBook::for_game` are new, and
+  `TradeCollector::new(game)` (so every engine made `with_game`) attributes
+  and prices combines from that game's recipes only: a classic EverQuest
+  recipe no longer credits a Legends combine, and a product the two games
+  make in different tradeskills is attributed in each. The game is kept
+  in the tracker's checkpoint. `TradeskillTracker::new` still reads every
+  game's recipes. When books are merged, a recipe already held (same game,
+  product, skill, yield and components) is kept once, filling in what it
+  lacked, so a recipe listed by two books is still priced from the book.
 - **A recipe book read through Serde is a whole book.** Deserializing a
   `RecipeBook` (not only `RecipeBook::parse`) now lowercases its tools and
   builds the product index, so `skill_for` and `products` answer after a

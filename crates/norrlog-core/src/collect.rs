@@ -1914,7 +1914,7 @@ pub struct TradeCollector {
 impl TradeCollector {
     pub fn new(game: crate::game::Game) -> Self {
         Self {
-            trades: crate::tradeskill::TradeskillTracker::new(),
+            trades: crate::tradeskill::TradeskillTracker::for_game(game),
             game,
         }
     }
