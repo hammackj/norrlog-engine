@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A long log's whole read no longer slows down as it goes.** The class
+  panel asked for the played class on every line, and with the spell
+  file loaded that tallied every piece of class evidence seen so far,
+  each time. It now reads the declared loadout first. 40 MB of Legends
+  log read in 30 s instead of 206 s, with the same results, and a 380 MB
+  log that took hours now reads at the same rate throughout.
 - **AA recasts can come from outside the log.** `Engine::set_aa_recasts`
   takes a class's AA recasts by name (Norrlog reads them from eqdb), and
   the class panel times an AA from its first use with them, where before

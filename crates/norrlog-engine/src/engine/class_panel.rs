@@ -128,9 +128,18 @@ impl Engine {
     /// that the strongest evidence.
     pub(super) fn active_class(&self) -> Option<norrlog_core::class::Class> {
         let now = self.now();
+        const WINDOW: i64 = 24 * 3600;
+        // Asked on every line, so the loadout the log declared is read
+        // first, without scoring: `current_trio` tallies every piece of
+        // evidence ever recorded, and on every line that made a long log's
+        // whole read slow down as it went (380 MB of Legends log took hours
+        // with the spell file loaded). Its first class is this one's.
         self.classes.stated_class(now).or_else(|| {
+            if let Some(set) = self.classes.declared_trio(now, WINDOW) {
+                return set.first().copied();
+            }
             self.classes
-                .current_trio(now, 24 * 3600)
+                .current_trio(now, WINDOW)
                 .into_iter()
                 .next()
                 .map(|c| c.class)
