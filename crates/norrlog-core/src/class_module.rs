@@ -335,6 +335,16 @@ impl Cooldowns {
             .filter(|(_, r)| (1..=MAX_RECAST).contains(r))
             .map(|(name, r)| (ability_key(&name), r))
             .collect();
+        // A use read before the recasts came (the daemon's first read of the
+        // log) is timed from them too, unless the server has said otherwise.
+        for t in self.tracks.values_mut() {
+            if let (None, Some(used)) = (t.recast, t.used) {
+                if let Some(&r) = self.known.get(&ability_key(&t.name)) {
+                    t.recast = Some(r);
+                    t.ready.get_or_insert(used + r);
+                }
+            }
+        }
     }
 
     /// The reuse timer `name` is on, when the spell file says.
@@ -535,6 +545,12 @@ mod tests {
         c.reported(10, "Twisted Shank", 70);
         c.used(200, "Twisted Shank", None);
         assert_eq!(c.state("Twisted Shank", 200).recast, Some(80));
+        // A use from before the recasts came is timed once they do.
+        let mut late = Cooldowns::new();
+        late.used(0, "Twisted Shank", None);
+        assert_eq!(late.state("Twisted Shank", 30).ready_in, None);
+        late.set_known(HashMap::from([("Twisted Shank".to_string(), 90)]));
+        assert_eq!(late.state("Twisted Shank", 30).ready_in, Some(60));
         // A recast of 0 is not one.
         c.used(0, "Nonsense", None);
         assert_eq!(c.state("Nonsense", 0).recast, None);
