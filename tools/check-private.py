@@ -14,8 +14,21 @@ Fixtures use made-up names instead (Tharn, Brennagh, Orrin, Mirela, Garrow).
 
     tools/check-private.py            # the tracked tree
     tools/check-private.py FILE...    # just these files
+    tools/check-private.py --refs REF... [^REF...]
+        # everything a push of these refs publishes: every file in every
+        # commit reachable from them, every commit message, author and
+        # committer, and annotated tags' messages and taggers; ^REF leaves
+        # out what is already published there
+
+    tools/check-private.py --refs --identity REF... [^REF...]
+        # the same, and every author, committer and tagger must use a
+        # GitHub noreply address: for what a push adds (issue #1), since
+        # the history before that does not
+
+Findings name where (file, or commit and field), never the text found.
 """
 
+import functools
 import hashlib
 import re
 import subprocess
@@ -47,6 +60,7 @@ SKIP = {"tools/check-private.py"}
 WORD = re.compile(r"[A-Za-z]+")
 
 
+@functools.lru_cache(maxsize=None)
 def hidden_name(word):
     """Whether an excluded name is in `word`, alone or run into more letters
     ("Namex" for a second character)."""
@@ -66,7 +80,109 @@ def files():
     return [f for f in out.decode().split("\0") if f]
 
 
+def flags(text):
+    """What in `text` is private, as kinds, never the text itself."""
+    out = []
+    for w in WORD.findall(text):
+        if hidden_name(w.lower()):
+            out.append("an excluded character name")
+    for p in PATHS:
+        if p.search(text):
+            out.append(f"a personal path ({p.pattern})")
+    return out
+
+
+def git(*args, data=None):
+    return subprocess.run(
+        ["git", *args], check=True, capture_output=True, input=data
+    ).stdout
+
+
+def objects(refs):
+    """(sha, type, path) for every object reachable from `refs`."""
+    out = git("rev-list", "--objects", "--no-object-names", *refs).decode().split()
+    kinds = git("cat-file", "--batch-check=%(objectname) %(objecttype)",
+                data="\n".join(out).encode()).decode().split("\n")
+    return [k.split() for k in kinds if k]
+
+
+def batch(shas):
+    """Contents of each object, in order, through one cat-file process."""
+    proc = subprocess.Popen(["git", "cat-file", "--batch"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    for sha in shas:
+        proc.stdin.write(sha.encode() + b"\n")
+        proc.stdin.flush()
+        header = proc.stdout.readline().split()
+        size = int(header[2])
+        body = proc.stdout.read(size)
+        proc.stdout.read(1)
+        yield sha, body
+    proc.stdin.close()
+    proc.wait()
+
+
+NOREPLY = re.compile(r"<[^<>@]+@users\.noreply\.github\.com>")
+
+
+def check_refs(refs, identity=False):
+    """Scan what pushing `refs` publishes. Blobs are named by a path they
+    have in some commit, found only for the blobs that are flagged."""
+    found = 0
+    objs = objects(refs)
+    # Annotated tags are not reached by rev-list from the commit they tag.
+    # `^REV` excludes what is reachable from REV: what a push adds.
+    tags = [r for r in refs if not r.startswith("^")
+            and git("cat-file", "-t", r).decode().strip() == "tag"]
+    commits = [s for s, t in objs if t == "commit"]
+    blobs = [s for s, t in objs if t == "blob"]
+    for sha, body in batch(commits + tags):
+        head, _, message = body.decode("utf-8", "replace").partition("\n\n")
+        fields = {"message": message}
+        for line in head.splitlines():
+            key, _, val = line.partition(" ")
+            if key in ("author", "committer", "tagger"):
+                fields[key] = val
+        for field, text in fields.items():
+            kinds = flags(text)
+            if identity and field != "message" and not NOREPLY.search(text):
+                kinds.append("not a GitHub noreply address")
+            for kind in kinds:
+                print(f"{sha[:12]} {field}: {kind}")
+                found += 1
+    bad = {}
+    for sha, body in batch(blobs):
+        if b"\0" in body[:8192]:
+            continue
+        kinds = flags(body.decode("utf-8", "replace"))
+        if kinds:
+            bad[sha] = kinds
+    if bad:
+        # A path for each, from the first commit that holds it.
+        names = {}
+        for line in git("log", "--format=", "--raw", "--no-abbrev", "--all-match",
+                        *refs).decode().splitlines():
+            parts = line.split()
+            if len(parts) >= 6 and parts[3] in bad:
+                names.setdefault(parts[3], line.split("\t")[-1])
+        for sha, kinds in bad.items():
+            if names.get(sha) == "tools/check-private.py":
+                continue
+            for kind in sorted(set(kinds)):
+                print(f"blob {sha[:12]} ({names.get(sha, '?')}): {kind}")
+                found += 1
+    if found:
+        print(f"{found} private reference(s) reachable from {' '.join(refs)}.")
+        return 1
+    return 0
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--refs":
+        args = sys.argv[2:]
+        identity = "--identity" in args
+        refs = [a for a in args if a != "--identity"]
+        return check_refs(refs or ["HEAD"], identity)
     found = 0
     for path in files():
         if path in SKIP:
@@ -82,7 +198,7 @@ def main():
         for n, line in enumerate(text.splitlines(), 1):
             for w in WORD.findall(line):
                 if hidden_name(w.lower()):
-                    print(f"{path}:{n}: an excluded character name ({w[0]}…)")
+                    print(f"{path}:{n}: an excluded character name")
                     found += 1
             for p in PATHS:
                 if p.search(line):

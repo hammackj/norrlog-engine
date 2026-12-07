@@ -22,14 +22,30 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
-  # Real character names and home paths kept out of the repository; see the
-  # script for what it looks for and why the names are hashed.
+  # Real character names and home paths kept out of the repository, its
+  # history and its commit metadata; see the script for what it looks for
+  # and why the names are hashed. What a push or pull request adds must also
+  # be committed under a GitHub noreply address (issue #1).
   private:
     name: private references
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - run: python3 tools/check-private.py
+      - run: python3 tools/check-private.py --refs HEAD
+      - name: new commits use a noreply address
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          since="${BASE:-$BEFORE}"
+          if [ -z "$since" ] || [ "$since" = 0000000000000000000000000000000000000000 ]; then
+            echo "nothing to compare against; skipped"
+            exit 0
+          fi
+          python3 tools/check-private.py --refs --identity HEAD "^$since"
 
   # Clippy at a fixed version, so a new lint in a later release cannot fail
   # a commit that changed nothing. Kept in step with Norrlog's.
