@@ -3286,3 +3286,76 @@ fn recent_lines_start_at_go_live() {
     // a quiet log costs nothing.
     assert!(e.lines_since(lines[0].seq).is_empty());
 }
+
+/// An offer to one NPC that is never completed stays out of the next NPC's
+/// turn-in: in the Sky tracker, the quest-line evidence and NPC history.
+#[test]
+fn an_abandoned_offer_is_not_part_of_the_next_npcs_turn_in() {
+    let mut e = engine();
+    for l in [
+        "[Tue Jul 28 14:00:00 2026] You offered 1 Wind Rune Izah to Torgon Blademaster.",
+        "[Tue Jul 28 14:00:10 2026] You offered 1 Storm Sky Opal to Strandar Pinemist.",
+        "[Tue Jul 28 14:00:11 2026] You offered 1 Efreeti Scimitar to Strandar Pinemist.",
+        "[Tue Jul 28 14:00:12 2026] You complete the trade with Strandar Pinemist.",
+    ] {
+        e.push_line(l);
+    }
+    let r = e.sky_report();
+    let nature = r
+        .quests
+        .iter()
+        .find(|q| q.name == "Druid Test of Nature")
+        .unwrap();
+    assert_eq!(nature.completed, 0, "the rune was never handed over");
+    let rune = nature
+        .items
+        .iter()
+        .find(|i| i.name == "Wind Rune Izah")
+        .unwrap();
+    assert_eq!(rune.turned_in, 0);
+    let opal = nature
+        .items
+        .iter()
+        .find(|i| i.name == "Storm Sky Opal")
+        .unwrap();
+    assert_eq!(opal.turned_in, 1);
+
+    let n = e.npcs.report();
+    let strandar = n
+        .npcs
+        .iter()
+        .find(|n| n.npc == "Strandar Pinemist")
+        .unwrap();
+    assert_eq!(
+        strandar.turn_ins[0].items,
+        vec!["Storm Sky Opal".to_string(), "Efreeti Scimitar".to_string()]
+    );
+}
+
+/// A zone change ends a trade window: an offer before it is not consumed by
+/// a trade after it.
+#[test]
+fn a_zone_change_drops_pending_offers() {
+    let mut e = engine();
+    for l in [
+        "[Tue Jul 28 14:00:00 2026] You offered 1 Wind Rune Izah to Strandar Pinemist.",
+        "[Tue Jul 28 14:01:00 2026] You have entered Plane of Sky.",
+        "[Tue Jul 28 14:05:00 2026] You offered 1 Storm Sky Opal to Strandar Pinemist.",
+        "[Tue Jul 28 14:05:01 2026] You complete the trade with Strandar Pinemist.",
+    ] {
+        e.push_line(l);
+    }
+    let r = e.sky_report();
+    let rune = r
+        .quests
+        .iter()
+        .flat_map(|q| q.items.iter())
+        .find(|i| i.name == "Wind Rune Izah")
+        .unwrap();
+    assert_eq!(rune.turned_in, 0);
+    let n = e.npcs.report();
+    assert_eq!(
+        n.npcs[0].turn_ins[0].items,
+        vec!["Storm Sky Opal".to_string()]
+    );
+}

@@ -191,14 +191,19 @@ impl Engine {
             Event::LoggedOn => {
                 self.begin_session(entry.timestamp);
                 self.seen_logon = true;
+                self.npcs.clear_offers();
                 // Buff timers stood still while you were logged out.
                 if let Some(gap) = record_gap {
                     self.resolver.pause(gap);
                 }
             }
             Event::Tell { .. } => self.on_tell(&entry),
-            Event::TradeOffer { item, quantity, .. } => {
-                self.npcs.on_offer(item, *quantity);
+            Event::TradeOffer {
+                item,
+                quantity,
+                npc,
+            } => {
+                self.npcs.on_offer(npc, item, *quantity);
             }
             Event::TradeComplete { npc } => {
                 self.npcs.on_trade_complete(entry.timestamp, npc);

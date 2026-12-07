@@ -2147,13 +2147,22 @@ impl Observer for QuestCollector {
                 self.sky.on_loot(item, *quantity);
                 self.lines.on_got(at, item, *quantity);
             }
-            Event::TradeOffer { item, quantity, .. } => {
-                self.sky.on_offer(item, *quantity);
-                self.lines.on_offer(item, *quantity);
+            Event::TradeOffer {
+                item,
+                quantity,
+                npc,
+            } => {
+                self.sky.on_offer(npc, item, *quantity);
+                self.lines.on_offer(npc, item, *quantity);
             }
             Event::TradeComplete { npc } => {
                 self.sky.on_trade_complete(at, npc);
-                self.lines.on_trade_complete(at);
+                self.lines.on_trade_complete(at, npc);
+            }
+            // A trade window does not survive a zone change or a login.
+            Event::ZoneChange { .. } | Event::LoggedOn => {
+                self.sky.clear_offers();
+                self.lines.clear_offers();
             }
             Event::SkillUp { skill, value } => self.lines.on_skill(skill, *value),
             Event::Unknown => self.lines.on_line(at, &entry.raw),

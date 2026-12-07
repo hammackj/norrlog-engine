@@ -226,6 +226,10 @@ pub struct SkyTracker {
     turned_in: HashMap<String, u32>,
     /// Offers awaiting the line that closes the trade.
     pending_offers: Vec<(String, u64)>,
+    /// Who [`Self::pending_offers`] were made to, lowercased. One trade
+    /// window is open at a time, so they all share a recipient.
+    #[serde(default)]
+    pending_to: Option<String>,
     /// Quest name to (times completed, last completion).
     completions: HashMap<String, (u32, i64)>,
     /// Quest name to every turn-in time, so the record can outlive the log.
@@ -301,8 +305,24 @@ impl SkyTracker {
     /// Held rather than consumed: the trade may still be cancelled, and
     /// deducting an item that never left your bags would under-report what you
     /// are holding.
-    pub fn on_offer(&mut self, item: &str, quantity: u64) {
+    ///
+    /// An offer to somebody else than the offers still pending were made to
+    /// means that trade was backed out of: its offers are dropped, so they
+    /// cannot ride along on the next NPC's turn-in.
+    pub fn on_offer(&mut self, npc: &str, item: &str, quantity: u64) {
+        let to = npc.to_lowercase();
+        if self.pending_to.as_deref() != Some(to.as_str()) {
+            self.pending_offers.clear();
+            self.pending_to = Some(to);
+        }
         self.pending_offers.push((item_key(item), quantity.max(1)));
+    }
+
+    /// Drop any offers still pending: the trade window cannot survive a zone
+    /// change or a new login.
+    pub fn clear_offers(&mut self) {
+        self.pending_offers.clear();
+        self.pending_to = None;
     }
 
     /// Note that a trade closed, consuming everything offered into it.
@@ -310,8 +330,14 @@ impl SkyTracker {
     /// If the items satisfy one of `npc`'s quests, that quest is recorded as
     /// turned in — matching on the giver as well as the items, so handing the
     /// same rune to a different class's NPC cannot be read as your completion.
+    ///
+    /// Only offers made to `npc` are consumed; any others were a trade backed
+    /// out of and are dropped.
     pub fn on_trade_complete(&mut self, timestamp: i64, npc: &str) {
-        let offered: Vec<(String, u64)> = std::mem::take(&mut self.pending_offers);
+        let mut offered: Vec<(String, u64)> = std::mem::take(&mut self.pending_offers);
+        if self.pending_to.take().as_deref() != Some(npc.to_lowercase().as_str()) {
+            offered.clear();
+        }
         if offered.is_empty() {
             return;
         }
@@ -799,7 +825,7 @@ mod tests {
         let mut t = SkyTracker::new();
         for i in ["Wind Rune Izah", "Storm Sky Opal", "Efreeti Scimitar"] {
             t.on_loot(i, 1);
-            t.on_offer(i, 1);
+            t.on_offer("Strandar Pinemist", i, 1);
         }
         t.on_trade_complete(5000, "Strandar Pinemist");
         let r = t.report_for(&["Shaman".to_string()], &["Shaman".to_string()]);
@@ -944,7 +970,7 @@ mod tests {
         assert_eq!(t.report(&me).ready, 1, "ready before handing in");
 
         for i in ["Efreeti Scimitar", "Storm Sky Opal", "Wind Rune Izah"] {
-            t.on_offer(i, 1);
+            t.on_offer("Strandar Pinemist", i, 1);
         }
         t.on_trade_complete(5000, "Strandar Pinemist");
 
@@ -968,7 +994,7 @@ mod tests {
         for at in [1000i64, 2000] {
             for i in ["Wind Rune Izah", "Storm Sky Opal", "Efreeti Scimitar"] {
                 t.on_loot(i, 1);
-                t.on_offer(i, 1);
+                t.on_offer("Strandar Pinemist", i, 1);
             }
             t.on_trade_complete(at, "Strandar Pinemist");
         }
@@ -991,7 +1017,7 @@ mod tests {
     fn offers_without_a_completed_trade_are_not_consumed() {
         let mut t = SkyTracker::new();
         t.on_loot("Wind Rune Izah", 1);
-        t.on_offer("Wind Rune Izah", 1);
+        t.on_offer("Strandar Pinemist", "Wind Rune Izah", 1);
         // No completion line: the window was closed.
         let r = t.report(&["Druid".to_string()]);
         let rune = r
@@ -1004,13 +1030,46 @@ mod tests {
         assert_eq!(rune.turned_in, 0);
     }
 
+    /// An offer to one NPC, backed out of, is not part of the next NPC's
+    /// turn-in, and a zone change ends a trade window.
+    #[test]
+    fn an_abandoned_offer_does_not_join_the_next_trade() {
+        let mut t = SkyTracker::new();
+        for i in ["Wind Rune Izah", "Storm Sky Opal", "Efreeti Scimitar"] {
+            t.on_loot(i, 1);
+        }
+        t.on_offer("Torgon Blademaster", "Wind Rune Izah", 1);
+        t.on_offer("Strandar Pinemist", "Storm Sky Opal", 1);
+        t.on_offer("Strandar Pinemist", "Efreeti Scimitar", 1);
+        t.on_trade_complete(5000, "Strandar Pinemist");
+        let r = t.report(&[]);
+        let nature = r
+            .quests
+            .iter()
+            .find(|q| q.name == "Druid Test of Nature")
+            .unwrap();
+        assert_eq!(nature.completed, 0, "the rune went to nobody");
+        let rune = nature
+            .items
+            .iter()
+            .find(|i| i.name == "Wind Rune Izah")
+            .unwrap();
+        assert_eq!((rune.held, rune.turned_in), (1, 0));
+
+        let mut t = SkyTracker::new();
+        t.on_offer("Strandar Pinemist", "Wind Rune Izah", 1);
+        t.clear_offers();
+        t.on_trade_complete(5000, "Strandar Pinemist");
+        assert_eq!(t.turned_in.get("wind rune izah"), None);
+    }
+
     /// Handing a rune to another class's NPC is not your completion.
     #[test]
     fn a_trade_with_the_wrong_giver_completes_nothing() {
         let mut t = SkyTracker::new();
         for i in ["Wind Rune Izah", "Storm Sky Opal", "Efreeti Scimitar"] {
             t.on_loot(i, 1);
-            t.on_offer(i, 1);
+            t.on_offer("Torgon Blademaster", i, 1);
         }
         t.on_trade_complete(5000, "Torgon Blademaster");
         let r = t.report(&[]);
@@ -1209,7 +1268,7 @@ mod tests {
         let mut t = SkyTracker::new();
         for i in ["Wind Rune Izah", "Storm Sky Opal +1", "Efreeti Scimitar +2"] {
             t.on_loot(i, 1);
-            t.on_offer(i, 1);
+            t.on_offer("Strandar Pinemist", i, 1);
         }
         t.on_trade_complete(5000, "Strandar Pinemist");
 

@@ -35,6 +35,12 @@
 - **Settings files are private.** On Unix every settings file is written
   owner-only (0600), whatever the umask; before, the atomic save replaced
   a 0600 file with one the umask opened to everyone (0644).
+- **A trade backed out of stays out of the next one.** Pending offers now
+  carry their recipient: an offer to another NPC, a zone change or a login
+  drops the ones still waiting, and a completed trade takes only what was
+  offered to that NPC. `SkyTracker::on_offer`, `questline::Evidence::on_offer`
+  and `NpcTracker::on_offer` take the NPC first;
+  `Evidence::on_trade_complete` takes it too. Each has a new `clear_offers`.
 - **`Event::Missed { count }`.** Sent on `/api/events` to a client that
   fell behind and lost `count` events, so it knows to read again what it
   keeps.

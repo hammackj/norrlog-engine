@@ -102,6 +102,9 @@ pub struct NpcTracker {
     zone: String,
     /// Offers awaiting the line that closes the trade.
     pending: Vec<String>,
+    /// Who [`Self::pending`] went to, lowercased: one trade window at a time.
+    #[serde(default)]
+    pending_to: Option<String>,
     /// Faction changes since the last trade, for attributing a reward.
     recent_faction: Vec<(i64, String, i64)>,
 }
@@ -111,8 +114,16 @@ impl NpcTracker {
         Self::default()
     }
 
+    /// A zone change also ends any trade window left open.
     pub fn on_zone(&mut self, zone: &str) {
         self.zone = zone.to_string();
+        self.clear_offers();
+    }
+
+    /// Drop any offers still pending, as at a new login.
+    pub fn clear_offers(&mut self) {
+        self.pending.clear();
+        self.pending_to = None;
     }
 
     /// Note something an NPC said.
@@ -197,7 +208,14 @@ impl NpcTracker {
         }
     }
 
-    pub fn on_offer(&mut self, item: &str, quantity: u64) {
+    /// An item offered to `npc`. Offers still pending to somebody else were
+    /// a trade backed out of, and are dropped.
+    pub fn on_offer(&mut self, npc: &str, item: &str, quantity: u64) {
+        let to = npc.to_lowercase();
+        if self.pending_to.as_deref() != Some(to.as_str()) {
+            self.pending.clear();
+            self.pending_to = Some(to);
+        }
         let n = quantity.max(1);
         self.pending.push(if n > 1 {
             format!("{item} ×{n}")
@@ -215,7 +233,10 @@ impl NpcTracker {
 
     /// Note a completed trade, taking the offers and nearby faction with it.
     pub fn on_trade_complete(&mut self, timestamp: i64, npc: &str) {
-        let items = std::mem::take(&mut self.pending);
+        let mut items = std::mem::take(&mut self.pending);
+        if self.pending_to.take().as_deref() != Some(npc.to_lowercase().as_str()) {
+            items.clear();
+        }
 
         // Faction arrives one line per item, so it is summed per faction: the
         // total is what a guide wants, not eight separate tens.

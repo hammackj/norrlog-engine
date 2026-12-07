@@ -256,6 +256,9 @@ pub struct Evidence {
     /// Offered and not yet traded.
     #[serde(skip)]
     offered: Vec<(String, u64)>,
+    /// Who [`Self::offered`] went to, lowercased: one trade window at a time.
+    #[serde(skip)]
+    offered_to: Option<String>,
 }
 
 /// What the shipped quest lines listen for: kills and confirmation lines.
@@ -438,12 +441,31 @@ impl Evidence {
         self.moved(at, item, -1);
     }
 
-    pub fn on_offer(&mut self, item: &str, n: u64) {
+    /// An item offered to `npc`. Offers still pending to somebody else were
+    /// a trade backed out of, and are dropped.
+    pub fn on_offer(&mut self, npc: &str, item: &str, n: u64) {
+        let to = npc.to_lowercase();
+        if self.offered_to.as_deref() != Some(to.as_str()) {
+            self.offered.clear();
+            self.offered_to = Some(to);
+        }
         self.offered.push((item.to_string(), n));
     }
 
-    pub fn on_trade_complete(&mut self, at: i64) {
-        for (item, n) in std::mem::take(&mut self.offered) {
+    /// Drop any offers still pending: a zone change or a new login ends the
+    /// trade window.
+    pub fn clear_offers(&mut self) {
+        self.offered.clear();
+        self.offered_to = None;
+    }
+
+    /// The trade with `npc` closed: what was offered to them left the bags.
+    pub fn on_trade_complete(&mut self, at: i64, npc: &str) {
+        let mut offered = std::mem::take(&mut self.offered);
+        if self.offered_to.take().as_deref() != Some(npc.to_lowercase().as_str()) {
+            offered.clear();
+        }
+        for (item, n) in offered {
             if let Some(k) = self.moved(at, &item, -(n as i64)) {
                 *self.gave.entry(k).or_default() += n;
             }
@@ -1484,6 +1506,25 @@ mod tests {
         assert!(find(&r.parts, "Baking 250").done);
     }
 
+    /// An offer backed out of is not given away by the next NPC's trade.
+    #[test]
+    fn an_abandoned_offer_is_not_given_to_the_next_npc() {
+        let mut ev = Evidence {
+            keep_all: true,
+            ..Default::default()
+        };
+        ev.on_offer("Garrow", "Earring of the Solstice", 1);
+        ev.on_offer("Mirela", "Celestial Essence", 1);
+        ev.on_trade_complete(0, "Mirela");
+        assert_eq!(ev.gave.get("earring of the solstice"), None);
+        assert_eq!(ev.gave.get("celestial essence"), Some(&1));
+
+        ev.on_offer("Mirela", "Earring of the Solstice", 1);
+        ev.clear_offers();
+        ev.on_trade_complete(1, "Mirela");
+        assert_eq!(ev.gave.get("earring of the solstice"), None);
+    }
+
     #[test]
     fn a_turn_in_counts_and_held_items_beat_an_old_log() {
         let q = q(CAKE);
@@ -1491,8 +1532,8 @@ mod tests {
             keep_all: true,
             ..Default::default()
         };
-        ev.on_offer("Earring of the Solstice", 1);
-        ev.on_trade_complete(0);
+        ev.on_offer("Mirela", "Earring of the Solstice", 1);
+        ev.on_trade_complete(0, "Mirela");
         let r = evaluate(&q, &[], &ev, &Extra::default());
         assert_eq!(
             find(&r.parts, "Earring of the Solstice").status.as_deref(),
