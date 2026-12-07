@@ -67,6 +67,10 @@
   offered to that NPC. `SkyTracker::on_offer`, `questline::Evidence::on_offer`
   and `NpcTracker::on_offer` take the NPC first;
   `Evidence::on_trade_complete` takes it too. Each has a new `clear_offers`.
+- **Replay timers tell one run from the next.** A restatement that finds a
+  mission's timer running after the last one ran out starts a new run, so
+  it no longer carries the previous run's start; an older start line read
+  late fills in a start only when it could have begun the run last seen.
 - **A NaN or infinite experience bar reading is refused.**
   `Engine::set_xp_bar` now returns `Result<Option<XpBar>, NonFiniteXpBar>`
   and `Engine::restore_xp_bar` returns `Result<(), NonFiniteXpBar>`; a

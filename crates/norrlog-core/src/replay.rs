@@ -22,7 +22,10 @@
 //! line is the newer word). An older line, which turns up when stamps step
 //! backwards or logs are read out of order, changes nothing, except that
 //! an older start line can fill in when a timer started if that was not
-//! known.
+//! known and the line could have begun the same run.
+//!
+//! A line that finds a timer running after the last one had run out is a
+//! new run: when the old one started is no longer this one's start.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -75,16 +78,25 @@ impl ReplayTracker {
             }),
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
         };
+        let ready_at = timestamp.saturating_add(remaining.max(0));
         if timestamp < t.seen_at {
-            if set && t.set_at.is_none() {
+            // An older start fills in only a start of the same run. A
+            // mission has one timer at a time, so the run that line began
+            // is the one last seen only if it had not yet run out when that
+            // was seen; one that ended earlier was a previous run.
+            if set && t.set_at.is_none() && (ready_at > t.seen_at || ready_at == t.ready_at) {
                 t.set_at = Some(timestamp);
             }
             return;
         }
         if set {
             t.set_at = Some(timestamp);
+        } else if t.ready_at <= timestamp && ready_at > t.ready_at {
+            // The timer had run out before this line, which finds one
+            // running: a new run, whose start this log did not see.
+            t.set_at = None;
         }
-        t.ready_at = timestamp.saturating_add(remaining.max(0));
+        t.ready_at = ready_at;
         t.seen_at = timestamp;
     }
 
@@ -191,5 +203,40 @@ mod tests {
         // Seen only restated: when it started is not known.
         t.on_timer(5_000, "Colossus", 60, false);
         assert_eq!(t.report(5_000).running[0].set_at, None);
+    }
+
+    /// Two runs of one mission; the second's start line is not in the log.
+    /// The restatement used to keep the first run's start, and the first
+    /// run's start, read late, used to fill in the second's.
+    #[test]
+    fn a_second_run_does_not_inherit_the_first_runs_start() {
+        let first = (1_000, 6 * 3_600); // ready at 22,600
+        let restated = (30_000, 14_600); // a later run, ready at 44,600
+
+        let mut t = ReplayTracker::new();
+        t.on_timer(first.0, "Final Fugue", first.1, true);
+        t.on_timer(restated.0, "Final Fugue", restated.1, false);
+        let r = t.report(30_000);
+        assert_eq!(r.running[0].ready_at, 44_600);
+        assert_eq!(r.running[0].set_at, None, "this run's start was not seen");
+
+        // Out of order: the first run's start, read after the second run.
+        let mut t = ReplayTracker::new();
+        t.on_timer(restated.0, "Final Fugue", restated.1, false);
+        t.on_timer(first.0, "Final Fugue", first.1, true);
+        let r = t.report(30_000);
+        assert_eq!(r.running[0].ready_at, 44_600);
+        assert_eq!(r.running[0].set_at, None, "a start from an earlier run");
+
+        // The second run's own start, late, is still taken.
+        t.on_timer(23_000, "Final Fugue", 6 * 3_600, true);
+        assert_eq!(t.report(30_000).running[0].set_at, Some(23_000));
+
+        // In order, with its start line, the second run has its own start.
+        let mut t = ReplayTracker::new();
+        t.on_timer(first.0, "Final Fugue", first.1, true);
+        t.on_timer(23_000, "Final Fugue", 6 * 3_600, true);
+        t.on_timer(restated.0, "Final Fugue", restated.1, false);
+        assert_eq!(t.report(30_000).running[0].set_at, Some(23_000));
     }
 }
