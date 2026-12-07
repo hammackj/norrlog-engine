@@ -1622,6 +1622,10 @@ pub struct ItemStat {
     pub heroic: Option<i64>,
 }
 
+/// 2^53: below it every whole number is an exact `f64`, and a spelling at
+/// or past it may already have been rounded by the parser.
+const MAX_EXACT_FLOAT: f64 = 9_007_199_254_740_992.0;
+
 /// An integer, written as an integer or as a float that is one.
 ///
 /// # Why this is not `#[serde(flatten)]` or a plain `i64`
@@ -1645,6 +1649,12 @@ where
             if let Some(i) = n.as_i64() {
                 return Ok(i);
             }
+            // An unsigned integer past i64::MAX is refused here, before it
+            // can fall through to a float and be rounded into range.
+            if let Some(u) = n.as_u64() {
+                return i64::try_from(u)
+                    .map_err(|_| D::Error::custom(format!("{u} is too large to be a stat")));
+            }
             let f = n
                 .as_f64()
                 .ok_or_else(|| D::Error::custom(format!("{n} is not a number this can hold")))?;
@@ -1653,7 +1663,12 @@ where
                     "{f} is not a whole number, and a stat with a fraction in it is a misread rather than a value to round"
                 )));
             }
-            if f < i64::MIN as f64 || f > i64::MAX as f64 {
+            // A float is taken only where every whole number is exact
+            // (|f| < 2^53). From there on the spelling has already been rounded
+            // by the parser: `9223372036854775807.0` and an integer below
+            // i64::MIN both arrive as +/-2^63, and casting either would
+            // saturate to a number nobody wrote.
+            if f.is_nan() || f.abs() >= MAX_EXACT_FLOAT {
                 return Err(D::Error::custom(format!("{f} is too large to be a stat")));
             }
             Ok(f as i64)
@@ -2686,6 +2701,41 @@ mod stat_value_tests {
         let f = serde_json::from_str::<ItemFacts>(r#"{"item":"X","weight":1.5}"#)
             .expect("weight is a decimal on the tooltip and stays one");
         assert_eq!(f.weight, Some(1.5));
+    }
+
+    /// Range, at both ends and in both spellings. An unsigned integer one
+    /// past i64::MAX used to fall through to a float, compare equal to
+    /// `i64::MAX as f64` (which rounds up to 2^63) and saturate.
+    #[test]
+    fn a_stat_out_of_range_is_refused_not_saturated() {
+        let one = |v: &str| {
+            stats_of(&format!(
+                r#"{{"item":"X","stats":[{{"name":"AGI","value":{v}}}]}}"#
+            ))
+        };
+        assert_eq!(one("9223372036854775807").unwrap()[0].value, i64::MAX);
+        assert_eq!(one("-9223372036854775808").unwrap()[0].value, i64::MIN);
+        for bad in [
+            "9223372036854775808",
+            "18446744073709551615",
+            "-9223372036854775809",
+            "9223372036854775807.0",
+            "9223372036854775808.0",
+            "-9223372036854775809.0",
+            "1e19",
+            "9007199254740992.0",
+            // Rounds to 2^53 on the way in.
+            "9007199254740993.0",
+        ] {
+            let e = one(bad).expect_err(bad);
+            assert!(e.contains("too large"), "{bad}: {e}");
+        }
+        // Floats are fine wherever they are exact.
+        assert_eq!(
+            one("1000000000000000.0").unwrap()[0].value,
+            1_000_000_000_000_000
+        );
+        assert_eq!(one("-1e15").unwrap()[0].value, -1_000_000_000_000_000);
     }
 
     /// A stat still has to be a number. This is a widening, not an opening.

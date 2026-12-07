@@ -67,6 +67,11 @@
   offered to that NPC. `SkyTracker::on_offer`, `questline::Evidence::on_offer`
   and `NpcTracker::on_offer` take the NPC first;
   `Evidence::on_trade_complete` takes it too. Each has a new `clear_offers`.
+- **Out-of-range item counts are refused.** A stat or other tooltip count
+  past the `i64` range (for instance `9223372036854775808`) is an error
+  when an `ItemFacts` is read, instead of being saturated to `i64::MAX`.
+  A count written as a float is taken only below 2^53, where the float is
+  exact.
 - **`Event::Missed { count }`.** Sent on `/api/events` to a client that
   fell behind and lost `count` events, so it knows to read again what it
   keeps.
