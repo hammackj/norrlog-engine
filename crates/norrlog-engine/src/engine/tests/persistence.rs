@@ -638,3 +638,92 @@ fn an_edit_that_failed_to_save_is_saved_with_the_next_one() {
     assert!(e.settings_errors().is_empty());
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// Everything a settings directory decides, for comparing engines.
+fn settings_state(e: &Engine) -> serde_json::Value {
+    serde_json::json!({
+        "buff_marks": e.buff_marks(),
+        "actor_marks": e.actor_marks(),
+        "actor_classes": e.actor_classes,
+        "class_modules": e.class_modules(),
+        "tasks": e.quests.task_tracker().definitions(),
+        "sky_quests": e.quests.sky_tracker().definitions(),
+        "settings_errors": e.settings_errors(),
+    })
+}
+
+/// An engine moved to another settings directory kept the first one's
+/// marks, classes, modules and definitions wherever the second had no file
+/// of its own, its errors, and its unsaved edits.
+#[test]
+fn an_engine_moved_to_another_settings_directory_is_a_fresh_one_there() {
+    use norrlog_core::class::Class;
+    let player = || ActorMark {
+        role: norrlog_core::roster::Role::Player,
+        owner: None,
+        merc_type: None,
+    };
+    let a = settings_dir("rebind-from");
+    let mut e = engine().with_settings_dir(Some(a.clone()));
+    e.set_buff_mark("Shield of Words", Some(BuffMark::Aura))
+        .unwrap();
+    e.set_actor_mark("Orrin", Some(player())).unwrap();
+    e.set_actor_class("Orrin", Some(Class::Cleric)).unwrap();
+    assert!(e.set_class_module("Rogue", false).unwrap());
+    e.define_task(TaskDef {
+        name: "Gnoll Cull".into(),
+        steps: Vec::new(),
+    })
+    .unwrap();
+    let mut q = norrlog_core::skyquest::seed_quests().remove(0);
+    q.name = "Garrow's Errand".into();
+    e.define_sky_quest(q).unwrap();
+    // Errors in the first directory, read by moving to it again.
+    std::fs::write(a.join("buff-marks.json"), "{ not json").unwrap();
+    std::fs::write(a.join("actor-marks.json"), "{ not json").unwrap();
+    e = e.with_settings_dir(Some(a.clone()));
+    assert_eq!(e.settings_errors().len(), 2);
+
+    // An empty directory, then one with files of its own and an error.
+    let empty = settings_dir("rebind-empty");
+    let full = settings_dir("rebind-full");
+    std::fs::write(
+        full.join("actor-marks.json"),
+        r#"{"mirela": {"role": "player"}}"#,
+    )
+    .unwrap();
+    std::fs::write(full.join("tasks.json"), "[]").unwrap();
+    std::fs::write(full.join("class-modules.json"), "{ not json").unwrap();
+    for (to, what) in [(&empty, "an empty directory"), (&full, "one with files")] {
+        // An edit waiting to be saved in the first directory.
+        assert!(e.set_buff_mark("Unsaved", Some(BuffMark::Aura)).is_err());
+        let mut moved = e.with_settings_dir(Some(to.clone()));
+        let fresh = engine().with_settings_dir(Some(to.clone()));
+        assert_eq!(settings_state(&moved), settings_state(&fresh), "{what}");
+        // The unsaved edit belonged to the first directory.
+        moved
+            .set_buff_mark("Spirit of Wolf", Some(BuffMark::Permanent))
+            .unwrap();
+        let marks: Vec<String> = moved.buff_marks().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(marks, ["spirit of wolf"], "{what}");
+        std::fs::remove_file(to.join("buff-marks.json")).unwrap();
+        // And back: as fresh on the first directory, too.
+        e = moved.with_settings_dir(Some(a.clone()));
+        let fresh = engine().with_settings_dir(Some(a.clone()));
+        assert_eq!(
+            settings_state(&e),
+            settings_state(&fresh),
+            "back from {what}"
+        );
+    }
+    // Without a directory at all.
+    let e = e.with_settings_dir(None);
+    assert_eq!(
+        settings_state(&e),
+        settings_state(&engine()),
+        "no directory"
+    );
+    for d in [a, empty, full] {
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

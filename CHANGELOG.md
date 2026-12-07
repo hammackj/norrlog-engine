@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **An engine moved to another settings directory takes up only that
+  directory's settings.** Calling `Engine::with_settings_dir` on an engine
+  that already had one loaded the new directory's files over what it held,
+  so wherever the new directory had no file (or one that could not be
+  read) the old directory's buff marks, actor marks and classes and
+  switched-off class modules stayed in effect, task definitions were added
+  to the old catalogue rather than replacing it, and the old directory's
+  errors stayed listed. Each setting is now replaced by what a new engine
+  opened on that directory would have, the built-in defaults where there
+  is no file; its errors and unsaved edits are dropped, and nothing is
+  written to either directory.
+
 - **A settings edit that failed to save is saved with the next one.** When
   a setter (`set_buff_mark`, `set_actor_mark`, `set_actor_class`,
   `set_class_module`, `define_task`, `define_sky_quest`) could not save,

@@ -971,8 +971,23 @@ impl Engine {
     /// first save gone through; every other entry keeps what the file
     /// holds. An engine dropped before a save goes through loses its
     /// unsaved edits, and the file keeps what it last held.
+    ///
+    /// # Moving
+    ///
+    /// Called again on an engine that has a settings directory, it moves the
+    /// engine to `dir` (which may be the same one, read again): every
+    /// setting is then what a new engine opened on `dir` would have, the
+    /// built-in defaults wherever `dir` has no file or one that cannot be
+    /// read. Nothing of the old directory stays, its errors and unsaved
+    /// edits included, and nothing is written to either directory. What the
+    /// engine read from the log is kept.
     pub fn with_settings_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
         self.settings_dir = dir;
+        // Another directory's errors and unsaved edits are not this one's.
+        self.settings_errors.clear();
+        self.unsaved = Default::default();
+        // Each load replaces what it loads, with what a fresh engine has
+        // where there is no file or it cannot be read.
         self.load_marks();
         self.load_actor_marks();
         self.load_actor_classes();

@@ -83,9 +83,11 @@ impl Engine {
 
     pub(super) fn load_sky_quests(&mut self) {
         // No file yet, or one that cannot be read: the seeded table.
-        if let Loaded::Read(defs) = self.load_settings::<Vec<SkyQuestDef>>("sky-quests.json") {
-            self.quests.sky_tracker_mut().set_definitions(defs);
-        }
+        let defs = match self.load_settings::<Vec<SkyQuestDef>>("sky-quests.json") {
+            Loaded::Read(defs) => defs,
+            Loaded::Absent | Loaded::Failed => norrlog_core::skyquest::seed_quests(),
+        };
+        self.quests.sky_tracker_mut().set_definitions(defs);
     }
 
     /// What the log has said that the quest lines can use.
@@ -199,19 +201,22 @@ impl Engine {
     /// Hand-seeded task definitions, from `tasks.json`. Separate from the
     /// log entirely: the client never states a task's objectives, so this
     /// is knowledge the player supplies and must not be lost on restart.
+    ///
+    /// The catalogue is replaced, not added to, so an engine moved to
+    /// another settings directory keeps none of the last one's.
     pub(super) fn load_task_defs(&mut self) {
-        if self.settings_dir.is_none() {
-            return;
-        }
-        let defs = match self.load_settings::<Vec<TaskDef>>("tasks.json") {
-            Loaded::Read(defs) => defs,
-            // No file yet: ship the known task so a fresh install is useful.
-            // One that cannot be read is not in effect, and the same table
-            // stands in for it until it is repaired.
-            Loaded::Absent | Loaded::Failed => norrlog_core::task::seed_definitions(),
+        let defs = if self.settings_dir.is_none() {
+            // Kept in memory only: none until one is defined.
+            Vec::new()
+        } else {
+            match self.load_settings::<Vec<TaskDef>>("tasks.json") {
+                Loaded::Read(defs) => defs,
+                // No file yet: ship the known task so a fresh install is
+                // useful. One that cannot be read is not in effect, and the
+                // same table stands in for it until it is repaired.
+                Loaded::Absent | Loaded::Failed => norrlog_core::task::seed_definitions(),
+            }
         };
-        for d in defs {
-            self.quests.task_tracker_mut().define(d);
-        }
+        self.quests.task_tracker_mut().set_definitions(defs);
     }
 }

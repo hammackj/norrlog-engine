@@ -34,13 +34,11 @@ impl Engine {
     }
 
     pub(super) fn load_marks(&mut self) {
-        if let Loaded::Read(map) =
-            self.load_settings::<std::collections::BTreeMap<String, BuffMark>>("buff-marks.json")
-        {
-            for (name, mark) in map {
-                self.resolver.set_mark(&name, Some(mark));
-            }
-        }
+        let marks = match self.load_settings("buff-marks.json") {
+            Loaded::Read(map) => map,
+            Loaded::Absent | Loaded::Failed => Default::default(),
+        };
+        self.replace_buff_marks(marks);
     }
 
     // -- Actor marks --------------------------------------------------------
@@ -107,9 +105,10 @@ impl Engine {
     }
 
     pub(super) fn load_actor_classes(&mut self) {
-        if let Loaded::Read(map) = self.load_settings("actor-classes.json") {
-            self.actor_classes = classes_by_name(map);
-        }
+        self.actor_classes = match self.load_settings("actor-classes.json") {
+            Loaded::Read(map) => classes_by_name(map),
+            Loaded::Absent | Loaded::Failed => Default::default(),
+        };
     }
 
     /// The class to show for a meter row: yours as the log says it, anyone
@@ -139,9 +138,10 @@ impl Engine {
     }
 
     pub(super) fn load_actor_marks(&mut self) {
-        if let Loaded::Read(map) = self.load_settings("actor-marks.json") {
-            self.actor_marks = map;
-        }
+        self.actor_marks = match self.load_settings("actor-marks.json") {
+            Loaded::Read(map) => map,
+            Loaded::Absent | Loaded::Failed => Default::default(),
+        };
     }
 }
 

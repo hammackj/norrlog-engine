@@ -376,9 +376,11 @@ impl Engine {
     }
 
     pub(super) fn load_class_modules_off(&mut self) {
-        if let Loaded::Read(file) = self.load_settings::<ClassModulesFile>("class-modules.json") {
-            self.class_modules_off = file.off;
-        }
+        self.class_modules_off = match self.load_settings::<ClassModulesFile>("class-modules.json")
+        {
+            Loaded::Read(file) => file.off,
+            Loaded::Absent | Loaded::Failed => Default::default(),
+        };
     }
 }
 
