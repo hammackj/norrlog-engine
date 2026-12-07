@@ -2829,7 +2829,7 @@ fn a_carried_bar_is_kept_until_its_save_goes_through() {
         );
     };
     ding(&mut e, 72);
-    e.set_xp_bar(Some(97.0));
+    e.set_xp_bar(Some(97.0)).unwrap();
     ding(&mut e, 73);
     let first = e.moved_xp_bar().expect("carried over the level");
     assert_eq!(
@@ -2840,7 +2840,7 @@ fn a_carried_bar_is_kept_until_its_save_goes_through() {
     // The save failed: nothing is said, and it is still there to save.
     assert_eq!(e.moved_xp_bar(), Some(first));
     // It moved again before the save of the first went through.
-    e.set_xp_bar(Some(99.0));
+    e.set_xp_bar(Some(99.0)).unwrap();
     ding(&mut e, 74);
     let second = e.moved_xp_bar().unwrap();
     assert_ne!(second, first);

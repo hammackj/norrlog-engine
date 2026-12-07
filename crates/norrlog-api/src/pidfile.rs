@@ -22,7 +22,7 @@
 //!   the daemon's name and, where recorded, a start time it can read again
 //!   and that matches: a pid the system has since given to something else
 //!   is not taken for the daemon. On Linux the start time is required:
-//!   [`write`] fails if it cannot be read, and [`holder`] ignores a record
+//!   [`write()`] fails if it cannot be read, and [`holder`] ignores a record
 //!   without one.
 //! - What it cannot prove is that the process still holds the port. A
 //!   caller asks only when the port is busy, and should stop the process it
