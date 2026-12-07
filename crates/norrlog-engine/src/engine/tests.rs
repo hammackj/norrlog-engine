@@ -3207,6 +3207,78 @@ fn clock_recalibrates_as_new_lines_arrive() {
     );
 }
 
+/// `at` as the client stamps a line: "[Tue Jul 28 14:00:00 2026]".
+fn log_stamp(at: i64) -> String {
+    let days = at.div_euclid(86_400);
+    let secs = at.rem_euclid(86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let wd = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days.rem_euclid(7) as usize];
+    let mon = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][(m - 1) as usize];
+    format!(
+        "[{wd} {mon} {d:02} {:02}:{:02}:{:02} {y}]",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    )
+}
+
+/// The time zone for resets comes from a line that arrives live, or from
+/// the caller; never from the backlog. Going live on a log last written
+/// twenty days ago used to install twenty days as the player's zone.
+#[test]
+fn the_time_zone_is_not_taken_from_an_idle_backlog() {
+    const EASTERN: i64 = -5 * 3600;
+    let now = system_now();
+    let line = |at: i64| format!("{} You slash a rat for 10 points of damage.", log_stamp(at));
+
+    let mut e = engine();
+    e.push_line(&line(now + EASTERN - 20 * 86_400));
+    e.set_live(true);
+    assert!(e.clock_offset().is_some(), "the clock is still anchored");
+    assert_eq!(e.utc_offset(), None, "a stale line is no time zone");
+
+    // A line written now, by a player on Eastern time.
+    e.push_line(&line(now + EASTERN));
+    assert_eq!(e.utc_offset(), Some(EASTERN));
+
+    // A live line that cannot be a time zone (a catch-up read of an old
+    // line) leaves the measured zone alone.
+    e.push_line(&line(now + EASTERN - 3 * 86_400));
+    assert_eq!(e.utc_offset(), Some(EASTERN));
+    e.push_line(&line(now + EASTERN + 7 * 60));
+    assert_eq!(
+        e.utc_offset(),
+        Some(EASTERN),
+        "7 minutes off a quarter hour"
+    );
+
+    // The caller's word wins, survives a checkpoint being adopted, and
+    // must be a time zone.
+    e.set_utc_offset(Some(3600)).unwrap();
+    assert_eq!(e.utc_offset(), Some(3600));
+    assert_eq!(
+        e.set_utc_offset(Some(20 * 86_400)),
+        Err(ImplausibleUtcOffset(20 * 86_400))
+    );
+    assert_eq!(e.utc_offset(), Some(3600));
+    let saved = round_trip(&e);
+    e.adopt(saved);
+    assert_eq!(e.utc_offset(), Some(3600));
+    e.set_utc_offset(None).unwrap();
+    assert_eq!(e.utc_offset(), Some(EASTERN), "back to the measured zone");
+}
+
 #[test]
 fn going_live_calibrates_the_clock_forward() {
     let mut e = engine();

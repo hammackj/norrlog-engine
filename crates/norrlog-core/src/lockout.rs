@@ -324,8 +324,9 @@ fn eastern_reset_utc(day: i64) -> i64 {
 /// for a player whose clock is `utc_offset` seconds ahead of UTC.
 ///
 /// The log has no zone, so where the reset falls on its clock depends on
-/// whose clock it is. With the offset known (the engine measures it from
-/// the first live line) the server's single reset instant is placed on
+/// whose clock it is. With the offset known (the engine is told it, or
+/// measures it from a line that arrives live; never from the backlog, whose
+/// last line may be weeks old) the server's single reset instant is placed on
 /// this player's clock. Without it, the reset is taken as [`RESET_HOUR`]
 /// on the log's clock, which is right for a US Central player and off by
 /// whole hours elsewhere.

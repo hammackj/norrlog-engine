@@ -67,6 +67,16 @@
   offered to that NPC. `SkyTracker::on_offer`, `questline::Evidence::on_offer`
   and `NpcTracker::on_offer` take the NPC first;
   `Evidence::on_trade_complete` takes it too. Each has a new `clear_offers`.
+- **The time zone for resets is not read from an idle backlog.** Going
+  live still anchors the clock on the log's newest line, but the player's
+  UTC offset for daily and weekly resets is now measured only from a line
+  that arrives live, and only when it is a real time zone (UTC-12 to
+  UTC+14, within five minutes of a quarter hour); a log last written
+  weeks ago no longer installs that delay as the zone.
+  `Engine::set_utc_offset` states the zone instead (it wins over the
+  measured one and is kept across `adopt`; an offset outside
+  `PLAUSIBLE_UTC_OFFSETS` is refused with `ImplausibleUtcOffset`), and
+  `Engine::utc_offset` reports the zone in use.
 - **Recipes are read for the game being played.** `TradeskillTracker::for_game`
   and `RecipeBook::embedded_for` / `RecipeBook::for_game` are new, and
   `TradeCollector::new(game)` (so every engine made `with_game`) attributes

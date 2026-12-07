@@ -406,7 +406,6 @@ fn is_mote(item: &str) -> bool {
         .any(|w| w.eq_ignore_ascii_case("mote"))
 }
 
-/// Wall-clock seconds since the Unix epoch.
 /// A settings file as read at startup.
 enum Loaded<T> {
     /// No such file (or no settings directory).
@@ -417,6 +416,34 @@ enum Loaded<T> {
     Failed,
 }
 
+/// Offsets from UTC a player's clock can have: UTC-12 to UTC+14.
+pub const PLAUSIBLE_UTC_OFFSETS: std::ops::RangeInclusive<i64> = -12 * 3600..=14 * 3600;
+
+/// How far a live line's measured offset may be from a quarter hour and
+/// still be read as a time zone: a line read a little after it was written,
+/// or a system clock a little off. Past this it was not written just now.
+const ZONE_SLACK: i64 = 5 * 60;
+
+/// The time zone a measured log-minus-system offset shows, if it shows one.
+fn zone_of(offset: i64) -> Option<i64> {
+    let zone = (offset as f64 / 900.0).round() as i64 * 900;
+    ((zone - offset).abs() <= ZONE_SLACK && PLAUSIBLE_UTC_OFFSETS.contains(&zone)).then_some(zone)
+}
+
+/// A time zone refused by [`Engine::set_utc_offset`]: further from UTC than
+/// any clock is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImplausibleUtcOffset(pub i64);
+
+impl std::fmt::Display for ImplausibleUtcOffset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}s from UTC is not a time zone", self.0)
+    }
+}
+
+impl std::error::Error for ImplausibleUtcOffset {}
+
+/// Wall-clock seconds since the Unix epoch.
 fn system_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -690,6 +717,15 @@ pub struct Engine {
     /// clock cannot rewind or jump a live timer.
     #[serde(skip)]
     newest_arrived: Option<std::time::Instant>,
+    /// The player's time zone (seconds ahead of UTC) as the caller stated
+    /// it: see [`Engine::set_utc_offset`]. Wins over the measured one.
+    #[serde(skip)]
+    stated_utc_offset: Option<i64>,
+    /// The player's time zone as measured from a line that arrived live,
+    /// rounded to the quarter hour. Never from the backlog: its last line
+    /// may be weeks old. See [`Engine::utc_offset`].
+    #[serde(skip)]
+    measured_utc_offset: Option<i64>,
     live: bool,
     log_missing: bool,
     /// The six collectors that read this log for the *record* rather than for
@@ -871,6 +907,8 @@ impl Engine {
             seen_logon: false,
             clock_offset: None,
             newest_arrived: None,
+            stated_utc_offset: None,
+            measured_utc_offset: None,
             live: false,
             log_missing: false,
             record: crate::record::Record::new(),
@@ -1049,6 +1087,11 @@ impl Engine {
         self.settle();
         self.trim_timelines();
 
+        // The caller's word on the time zone, like the settings above.
+        self.stated_utc_offset = fresh.stated_utc_offset;
+        self.measured_utc_offset = fresh.measured_utc_offset;
+        self.apply_utc_offset();
+
         self.events.clear();
         self.set_live(false);
     }
@@ -1060,7 +1103,9 @@ impl Engine {
         // is consumed is what keeps startup silent.
         self.alerts.arm(live);
         if live {
-            self.calibrate_clock();
+            // The newest line anchors the clock, but it is no evidence of
+            // the time zone: the log may have been idle for days or weeks.
+            self.calibrate_clock(false);
         }
     }
 
@@ -1073,16 +1118,52 @@ impl Engine {
     /// freezing every buff timer during exactly the lulls you would check them
     /// in. Recalibrating makes `now()` equal "newest line plus real time
     /// elapsed since it arrived", which is self-correcting.
-    fn calibrate_clock(&mut self) {
+    ///
+    /// `fresh` says the newest line has just arrived, written now, so the
+    /// offset it gives is also the player's time zone (to the quarter hour),
+    /// which places the server's reset on this log's clock. A zone further
+    /// from UTC than any there is ([`PLAUSIBLE_UTC_OFFSETS`]), or a reading
+    /// more than [`ZONE_SLACK`] from a quarter hour, is not taken.
+    fn calibrate_clock(&mut self, fresh: bool) {
         if self.last_timestamp == 0 {
             return;
         }
         let offset = self.last_timestamp - system_now();
         self.clock_offset = Some(offset);
         self.newest_arrived = Some(std::time::Instant::now());
-        // The player's zone, to the quarter hour: what places the server's
-        // reset on this log's clock.
-        let zone = Some((offset as f64 / 900.0).round() as i64 * 900);
+        if fresh {
+            if let Some(zone) = zone_of(offset) {
+                self.measured_utc_offset = Some(zone);
+            }
+        }
+        self.apply_utc_offset();
+    }
+
+    /// State the player's time zone, `offset` seconds ahead of UTC (for
+    /// example -18000 for US Eastern standard time), or `None` to go back
+    /// to measuring it from live lines. A stated zone is used for daily and
+    /// weekly resets in place of the measured one. An offset outside
+    /// [`PLAUSIBLE_UTC_OFFSETS`] is refused and changes nothing.
+    pub fn set_utc_offset(&mut self, offset: Option<i64>) -> Result<(), ImplausibleUtcOffset> {
+        if let Some(o) = offset {
+            if !PLAUSIBLE_UTC_OFFSETS.contains(&o) {
+                return Err(ImplausibleUtcOffset(o));
+            }
+        }
+        self.stated_utc_offset = offset;
+        self.apply_utc_offset();
+        Ok(())
+    }
+
+    /// The player's time zone in use for resets, seconds ahead of UTC: the
+    /// stated one, else one measured from a line that arrived live. `None`
+    /// until either is known; resets then fall at 10:00 on the log's clock.
+    pub fn utc_offset(&self) -> Option<i64> {
+        self.stated_utc_offset.or(self.measured_utc_offset)
+    }
+
+    fn apply_utc_offset(&mut self) {
+        let zone = self.utc_offset();
         self.lockouts.set_utc_offset(zone);
         self.quests.task_tracker_mut().set_utc_offset(zone);
     }

@@ -35,7 +35,7 @@ impl Engine {
         // Keep the log/system clock relationship current while following live;
         // see `calibrate_clock` for why once-at-startup is not enough.
         if self.live {
-            self.calibrate_clock();
+            self.calibrate_clock(true);
         }
 
         // Grants waiting for an explanation that is not coming.
