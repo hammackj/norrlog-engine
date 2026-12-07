@@ -926,7 +926,8 @@ impl Engine {
     /// player's word as it stands now, so this engine's win over the
     /// checkpoint's copies, cleared ones included: buff marks, actor marks
     /// and classes, class modules, and task and Sky definitions (applied to
-    /// what the checkpoint read, as an edit while running would be).
+    /// what the checkpoint read, as an edit while running would be; one
+    /// deleted since the checkpoint is gone from it too).
     pub fn adopt(&mut self, saved: Engine) {
         let mut fresh = std::mem::replace(self, saved);
         self.resolver.swap_db(&mut fresh.resolver);
@@ -948,12 +949,14 @@ impl Engine {
         self.actor_classes = fresh.actor_classes;
         self.class_modules = fresh.class_modules;
         self.class_modules_off = fresh.class_modules_off;
-        for def in fresh.quests.task_tracker().definitions() {
-            self.quests.task_tracker_mut().define(def);
-        }
-        for def in fresh.quests.sky_tracker().definitions() {
-            self.quests.sky_tracker_mut().define(def.clone());
-        }
+        // The catalogues as they stand now, not merged into the
+        // checkpoint's: a definition deleted since is gone.
+        self.quests
+            .task_tracker_mut()
+            .set_definitions(fresh.quests.task_tracker().definitions());
+        self.quests
+            .sky_tracker_mut()
+            .set_definitions(fresh.quests.sky_tracker().definitions().to_vec());
 
         // The checkpoint's sums are rebuilt rather than trusted.
         self.settled = FightSums::default();

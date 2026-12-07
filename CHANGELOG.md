@@ -6,6 +6,12 @@
   bar reading carried over a level-up without marking it saved, and mark it
   once the save has gone through, so a failed save is tried again.
   `take_moved_xp_bar` is unchanged.
+- **A deleted definition stays deleted after a restore.** `Engine::adopt`
+  replaces the checkpoint's task and Sky catalogues with the ones loaded
+  now, instead of only adding and replacing, so a definition removed (or a
+  catalogue emptied) since the checkpoint no longer comes back.
+  `TaskTracker::set_definitions` is new: it keeps what was seen of a task
+  whose definition is gone, with no completion placed on an objective.
 - **Weekly tasks are judged at the engine's time.** `Engine::task_report`
   decides whether a task is still to do at `Engine::now()` rather than at
   the last task line, so a weekly reset passed with only other lines since

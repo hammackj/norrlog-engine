@@ -200,6 +200,77 @@ fn a_checkpoint_cannot_undo_a_settings_edit() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// A task or Sky definition deleted after a checkpoint came back when the
+/// checkpoint was adopted: restoring only ever added and replaced.
+#[test]
+fn a_deleted_definition_stays_deleted_after_a_restore() {
+    let lines = [
+        "[Tue Jul 28 14:00:00 2026] You have been assigned the task 'Gnoll Cull'.",
+        "[Tue Jul 28 14:00:10 2026] You slash a gnoll pup for 40 points of damage.",
+        "[Tue Jul 28 14:00:11 2026] You have slain a gnoll pup!",
+        "[Tue Jul 28 14:00:12 2026] Your task 'Gnoll Cull' has been updated.",
+    ];
+    let custom_sky = {
+        let mut q = norrlog_core::skyquest::seed_quests().remove(0);
+        q.name = "Garrow's Errand".into();
+        q
+    };
+    let d = settings_dir("deleted-defs");
+    let mut e = engine().with_settings_dir(Some(d.clone()));
+    e.define_task(TaskDef {
+        name: "Gnoll Cull".into(),
+        steps: vec![norrlog_core::task::TaskStepDef {
+            description: "Slay a gnoll pup".into(),
+            kill_target: Some("a gnoll pup".into()),
+        }],
+    })
+    .unwrap();
+    e.define_sky_quest(custom_sky.clone()).unwrap();
+    feed(&mut e, &lines);
+    assert_eq!(
+        e.task_report().tasks[0].step_states(),
+        vec![true],
+        "the test needs a placed step"
+    );
+    let json = serde_json::to_string(&e).unwrap();
+
+    let seed_tasks = serde_json::to_string(&norrlog_core::task::seed_definitions()).unwrap();
+    let seed_sky = serde_json::to_string(&norrlog_core::skyquest::seed_quests()).unwrap();
+    // The custom definitions deleted from the files; then both emptied.
+    for (tasks, sky) in [(seed_tasks.as_str(), seed_sky.as_str()), ("[]", "[]")] {
+        std::fs::write(d.join("tasks.json"), tasks).unwrap();
+        std::fs::write(d.join("sky-quests.json"), sky).unwrap();
+
+        let mut reparsed = engine().with_settings_dir(Some(d.clone()));
+        feed(&mut reparsed, &lines);
+        let mut resumed = engine().with_settings_dir(Some(d.clone()));
+        resumed.adopt(serde_json::from_str(&json).unwrap());
+
+        let report = |e: &Engine| {
+            let mut t = serde_json::to_value(e.task_report()).unwrap();
+            // Dialogue and achievements are not in question here; tasks and
+            // definitions are compared whole.
+            t["achievements"] = serde_json::Value::Null;
+            (t, serde_json::to_value(e.sky_report()).unwrap())
+        };
+        assert_eq!(
+            report(&resumed),
+            report(&reparsed),
+            "restored as a full reparse reads, with {tasks}"
+        );
+        assert!(!resumed
+            .quests
+            .sky_tracker()
+            .definitions()
+            .iter()
+            .any(|q| q.name == custom_sky.name));
+        let cull = &resumed.task_report().tasks[0];
+        assert!(cull.steps.is_empty());
+        assert_eq!(cull.completions.len(), 1, "what was seen is kept");
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn a_failed_save_says_so_and_keeps_the_last_file() {
     let d = settings_dir("marks");

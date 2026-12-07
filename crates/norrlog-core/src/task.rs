@@ -261,6 +261,33 @@ impl TaskTracker {
         self.defs.insert(key, def);
     }
 
+    /// Replace the catalogue: exactly `defs` are defined afterwards.
+    ///
+    /// What was seen is kept. A task whose definition is gone keeps its
+    /// completions but no longer lists objectives, so none is placed on
+    /// one, as if it had never been defined; one still defined is placed
+    /// again against its definition as [`Self::define`] does.
+    pub fn set_definitions(&mut self, defs: Vec<TaskDef>) {
+        let keep: std::collections::HashSet<String> =
+            defs.iter().map(|d| d.name.to_lowercase()).collect();
+        let gone: Vec<String> = self
+            .defs
+            .iter()
+            .filter(|(k, _)| !keep.contains(*k))
+            .map(|(_, d)| d.name.clone())
+            .collect();
+        for name in gone {
+            self.define(TaskDef {
+                name: name.clone(),
+                steps: Vec::new(),
+            });
+            self.defs.remove(&name.to_lowercase());
+        }
+        for d in defs {
+            self.define(d);
+        }
+    }
+
     pub fn definitions(&self) -> Vec<TaskDef> {
         let mut v: Vec<TaskDef> = self.defs.values().cloned().collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
@@ -558,6 +585,30 @@ mod tests {
         let next_week = 1_786_527_029 + 8 * 24 * 60 * 60;
         assert!(!t.report_at(next_week).tasks[0].still_to_do);
         assert!(t.report().tasks[0].still_to_do, "the snapshot is unchanged");
+    }
+
+    /// Setting the catalogue drops what it leaves out, and a task that loses
+    /// its definition keeps what was seen of it without placing it on an
+    /// objective that is no longer listed.
+    #[test]
+    fn set_definitions_replaces_the_catalogue() {
+        let mut t = TaskTracker::new();
+        t.define(renouncing());
+        t.on_assigned(1_000, "Renouncing Your Faith");
+        t.on_kill(2_000, "Cazic-Thule");
+        t.on_updated(2_001, "Renouncing Your Faith");
+        assert_eq!(t.report().tasks[0].step_states(), vec![true, false]);
+
+        t.set_definitions(Vec::new());
+        assert!(t.definitions().is_empty());
+        let rec = &t.report().tasks[0];
+        assert!(rec.steps.is_empty());
+        assert_eq!(rec.completions.len(), 1, "what was seen is kept");
+        assert_eq!(rec.completions[0].step_index, None);
+        assert_eq!(rec.completions[0].killed.as_deref(), Some("Cazic-Thule"));
+
+        t.set_definitions(vec![renouncing()]);
+        assert_eq!(t.report().tasks[0].step_states(), vec![true, false]);
     }
 
     /// A one-off with objectives is outstanding until every one is ticked, not
