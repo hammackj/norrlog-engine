@@ -608,14 +608,14 @@ fn item_key(name: &str) -> String {
 /// every quest that uses it as started. Filtering to your own classes is
 /// what keeps that from being misleading.
 ///
-/// The tables are data, in `skyquest/quests.json`, read at build time; see
+/// The tables are data, in `assets/sky-quests.json`, read at build time; see
 /// [`validate`] for what every entry must hold. A table that fails it fails
 /// the tests rather than reaching a player.
 pub fn seed_quests() -> Vec<SkyQuestDef> {
-    serde_json::from_str(SEED).expect("skyquest/quests.json parses; tested")
+    serde_json::from_str(SEED).expect("assets/sky-quests.json parses; tested")
 }
 
-const SEED: &str = include_str!("skyquest/quests.json");
+const SEED: &str = include_str!("../assets/sky-quests.json");
 
 /// Every problem in a quest table, or none: each quest has a name (unique),
 /// a class the game has, a giver (one per class), a phrase, a rune and a

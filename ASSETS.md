@@ -26,7 +26,7 @@ file's `source` field links the guide it follows, and its `about` says so.
   here in our own words with the source credited and linked. No
   permission has been sought or given.
 
-## Plane of Sky quests: `crates/norrlog-core/src/skyquest/quests.json`
+## Plane of Sky quests: `crates/norrlog-core/assets/sky-quests.json`
 
 Ninety-five quests transcribed by hand: class, giver, trigger phrase,
 rune, items with the island they drop on, and reward. Only names and
