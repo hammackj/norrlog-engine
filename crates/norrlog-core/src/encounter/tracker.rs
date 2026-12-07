@@ -355,51 +355,7 @@ impl EncounterTracker {
                 self.zone = Some(zone.clone());
                 return z.or(closed);
             }
-            Event::PetAttack { pet, .. } => {
-                // Only something you control calls you Master — but a summoned
-                // pet says it too, so this proves ownership, not charm.
-                let player = self.player.clone();
-                let summoned = self.is_summoned(pet);
-                self.set_pet_owner(pet, &player, summoned);
-                // Calling it a charm needs evidence of its own, not merely the
-                // absence of evidence of summoning. `is_summoned` recognises
-                // the naming conventions and whatever `/pet leader` has
-                // answered, and that misses a magician's pet entirely — five
-                // creatures in these logs that never once attacked the player
-                // were being counted as charmed, and one was still on the
-                // overlay weeks later. Having fought you is what a summoned pet
-                // never does.
-                //
-                // Deliberately not folded into `is_summoned`: that verdict is
-                // recorded permanently in `summoned`, and a mob charmed before
-                // it ever swung at you would be branded a pet for good.
-                if !summoned && self.hostile.contains(&pet.key()) {
-                    // For a charming class this line is the primary evidence a
-                    // mob has switched sides: the pet announces itself when
-                    // ordered to attack, and the spell that took hold often
-                    // cannot be named from the log at all.
-                    self.charmed.insert(pet.key(), pet.display(&player));
-                    // Start the clock too, or the charm is held but never
-                    // timed: this is the only evidence of charm a log gives
-                    // for a spell that could not be named, and without a start
-                    // there is no span for `end_charm` to close, so uptime and
-                    // the break count both stay at zero for the whole session.
-                    //
-                    // `or_insert`, because the pet repeats this line on every
-                    // attack order — dozens of times in one fight — and
-                    // restarting the clock at each one would report a charm
-                    // that was never held for longer than a single order.
-                    self.charm_since.entry(pet.key()).or_insert(entry.timestamp);
-                    if let Some(enc) = self.current.as_mut() {
-                        let st = enc.entry(pet, &player);
-                        st.charmed_by_you = true;
-                        // Safe to call it charm on screen now: the objection
-                        // was that a summoned pet says the same words, and a
-                        // summoned pet has not spent the evening hitting you.
-                        st.charm_seen = true;
-                    }
-                }
-            }
+            Event::PetAttack { .. } => self.on_pet_attack(entry),
             // Deliberately does not `ensure_open`: a spell is not combat until
             // something comes of it, and buffing between pulls must not open a
             // fight. See `note_cast` for where an unattached one goes.
@@ -414,65 +370,8 @@ impl EncounterTracker {
             // to be yours: a cast by a passing creature is not your pet's, and
             // opening a fight on one would make every caster in earshot a
             // combatant.
-            Event::CastStart { source, spell, .. } => {
-                let key = source.key();
-                let mine = self.pet_owners.get(&key).is_some_and(|o| *o == self.player)
-                    || self.charmed.contains_key(&key);
-                // Anyone already in the open fight -- a groupmate, the
-                // creature itself -- has the cast counted too, so a breakdown
-                // can say who cast what. Already in it, never added by it: a
-                // cast still neither opens a fight nor makes its caster a
-                // combatant.
-                let fighting = self
-                    .current
-                    .as_ref()
-                    .is_some_and(|enc| enc.actors.contains_key(&key));
-                if !mine && !fighting {
-                    // `closed`, not `None`: the idle check at the top of this
-                    // function may have just closed a fight, and returning
-                    // `None` threw it away. A dungeon is full of creatures
-                    // casting at each other, so the first line after a lull is
-                    // very often one of theirs — and that fight, kill and loot
-                    // and all, never reached the caller. 152 of 3388 fights
-                    // were missing from one character's history this way, and
-                    // six in ten across a caster-heavy stretch of Unrest.
-                    // The only trace it left was a gap in the encounter ids.
-                    return closed;
-                }
-                let player = self.player.clone();
-                if let Some(enc) = self.current.as_mut() {
-                    enc.entry(source, &player)
-                        .by_ability
-                        .entry(spell.to_string())
-                        .or_default()
-                        .casts += 1;
-                }
-            }
-            Event::PetLeader { pet, leader } => {
-                // A creature that names a leader is a pet by definition. It
-                // was also taken as proof of *summoning*, on the reasoning
-                // that a charmed mob is not on anybody's pet window — and the
-                // game disagrees. `/pet leader` typed at a charmed fire giant
-                // answered "My leader is Tharn", which under the old rule filed
-                // it as summoned and so excluded it from charm bookkeeping
-                // from that moment on: uptime and breaks silently stopped
-                // being counted for a creature still plainly charmed.
-                //
-                // So the command proves whose it is, and summoning is claimed
-                // only when nothing says the creature is charmed. That still
-                // catches the case this was for — a magician's pet whose
-                // generated name matches no convention, which `/pet leader` is
-                // the only way to identify at all.
-                //
-                // Not held is not enough: asked in the moment a charm has
-                // lapsed, the answer comes from a creature outside the charmed
-                // set, and the brand is permanent. One that has ever hit you
-                // was a mob first, and nothing you summoned has done that.
-                let owner = leader.display(&self.player);
-                let key = pet.key();
-                let summoned = !self.charmed.contains_key(&key) && !self.hostile.contains(&key);
-                self.set_pet_owner(pet, &owner, summoned);
-            }
+            Event::CastStart { .. } => self.on_others_cast(entry),
+            Event::PetLeader { .. } => self.on_pet_leader(entry),
             // Deliberately does *not* end a charm. Which spell wore off decides
             // that, and naming spells needs the database this crate cannot
             // see, so the caller makes the call via `set_charmed`. Clearing on
@@ -504,418 +403,11 @@ impl EncounterTracker {
                     enc.note_timeline(entry.timestamp, spell, Outcome::Resist, 0, "");
                 }
             }
-            Event::Damage {
-                source,
-                target,
-                amount,
-                kind,
-                ability,
-                flags,
-                ..
-            } => {
-                self.ensure_open(entry.timestamp);
-                let crit = flags.is_crit();
-                let player = self.player.clone();
-                let mut src_charmed = self.charmed.contains_key(&source.key());
-                // The target's own charm state, which is what decides
-                // whether a hit landing on it was landing on an enemy.
-                let tgt_charmed = self.charmed.contains_key(&target.key());
-                // Blows in either direction count: the game gives you no way to
-                // attack a pet of your own summoning, so having swung at a
-                // creature says it was an enemy just as plainly as being hit
-                // by it does.
-                if source.is_you() {
-                    self.hostile.insert(target.key());
-                }
-                if target.is_you() {
-                    self.hostile.insert(source.key());
-                    // A creature you are holding does not attack you. When one
-                    // does, the charm is over, and for a charm known only from
-                    // a "Master" line this is the only line in the log that
-                    // says so — there is no named spell to wear off.
-                    //
-                    // Done before the credit below rather than after, so the
-                    // blow that ended the charm is not counted as your pet's
-                    // work and added to your own damage.
-                    if src_charmed {
-                        self.end_charm(entry.timestamp, source, true);
-                        src_charmed = false;
-                    }
-                    // Pet attribution is remembered across fights on purpose:
-                    // the line naming an owner comes once and the pet fights
-                    // all evening. A charmed mob gets that record too, and it
-                    // outlives the charm by however long the log runs — a
-                    // flighty fiend charmed on 31 July was still filed as your
-                    // pet on 19 August, its damage credited to you while it
-                    // was beating on you in the same fight.
-                    //
-                    // Being hit by it settles the question, whatever the
-                    // record says and however it was arrived at. Nothing of
-                    // your own turns on you.
-                    //
-                    // That has to include the `summoned` brand. It is inferred
-                    // — `/pet leader` answers "My leader is Tharn" for a charmed
-                    // mob just as readily as for a conjured one, so the verdict
-                    // rests on whether the charm was known to be held at that
-                    // instant, and a charm the log never named is not. A fire
-                    // giant warrior charmed on 12 August was asked `/pet
-                    // leader` a moment after its charm lapsed, was recorded as
-                    // summoned for good, and a week later was still the
-                    // player's pet in Nagafen's Lair while fighting them.
-                    //
-                    // Only what was attributed to *you* is dropped. Another
-                    // player's pet hitting you says nothing about whose it is.
-                    let was_yours = self
-                        .pet_owners
-                        .get(&source.key())
-                        .is_some_and(|o| *o == player);
-                    if was_yours {
-                        self.pet_owners.remove(&source.key());
-                        self.summoned.remove(&source.key());
-                        if let Some(enc) = self.current.as_mut() {
-                            if let Some(st) = enc.actors.get_mut(&source.key()) {
-                                st.owned_by_you = false;
-                                st.owner = None;
-                                st.summoned = false;
-                            }
-                        }
-                    }
-                }
-                // A pet is summoned once and fights all evening, while the
-                // line that named its owner came in some earlier pull. Carry
-                // the attribution forward so every fight credits it, not just
-                // the one where `/pet leader` happened to be typed.
-                let src_owner = self.pet_owners.get(&source.key()).cloned();
-                let src_summoned = self.summoned.contains(&source.key());
-                let enc = self.current.as_mut().unwrap();
-
-                let ability_name = ability
-                    .clone()
-                    .unwrap_or_else(|| kind_label(*kind).to_string());
-                let ability_label = ability_name.clone();
-                let mut incoming: Option<IncomingHit> = None;
-                let src_is_you = source.is_you();
-                // A spell cast on yourself for a price. Its damage is real and
-                // stays in the totals, but it was never aimed at anything.
-                let hit_yourself = src_is_you && target.is_you();
-                // Two creatures of the same name, proved by one attacking the
-                // other: the log writes both as the same actor, so this line
-                // is the only evidence they were ever two.
-                let shared_name = !src_is_you && source.key() == target.key();
-                {
-                    let s = enc.entry(source, &player);
-                    s.damage_done += *amount;
-                    s.hits += 1;
-                    if crit {
-                        s.crits += 1;
-                    }
-                    if src_charmed {
-                        s.charmed_by_you = true;
-                        s.damage_while_charmed += *amount;
-                    }
-                    if let Some(owner) = &src_owner {
-                        s.owned_by_you = owner == &player;
-                        s.summoned |= src_summoned;
-                        s.owner = Some(owner.clone());
-                    }
-                    let label = kind_label(*kind).to_string();
-                    *s.damage_by_kind.entry(label.clone()).or_default() += *amount;
-                    *s.hits_by_kind.entry(label.clone()).or_default() += 1;
-                    for f in flags.names() {
-                        *s.swings_by_flag.entry(f.to_string()).or_default() += 1;
-                    }
-                    if crit {
-                        *s.crits_by_kind.entry(label).or_default() += 1;
-                        // Also by cause. A hit can carry more than one crit
-                        // flag in principle, so this can exceed `crits` — it is
-                        // a tally of mechanisms, not a second count of hits.
-                        for k in flags.crit_kinds() {
-                            *s.crits_by_flag.entry(k.to_string()).or_default() += 1;
-                        }
-                    }
-                    let a = s.by_ability.entry(ability_name).or_default();
-                    if a.kind.is_empty() {
-                        a.kind = kind_label(*kind).to_string();
-                    }
-                    if hit_yourself {
-                        a.self_inflicted = true;
-                    }
-                    if shared_name {
-                        s.name_shared = true;
-                    }
-                    s.last_action = entry.timestamp;
-                    a.record_hit(*amount, crit);
-                    if let Some(f) = flags.finisher() {
-                        let e = a.finishers.entry(f.to_string()).or_default();
-                        e.0 += 1;
-                        e.1 += *amount;
-                    }
-                    if hit_yourself {
-                        s.self_damage += *amount;
-                    }
-                }
-                if src_is_you {
-                    let outcome = if crit { Outcome::Crit } else { Outcome::Hit };
-                    enc.note_timeline(
-                        entry.timestamp,
-                        &ability_label,
-                        outcome,
-                        *amount,
-                        kind_label(*kind),
-                    );
-                }
-                let mut engaged_you = false;
-                {
-                    let label = kind_label(*kind).to_string();
-                    let ability_in = ability
-                        .clone()
-                        .unwrap_or_else(|| kind_label(*kind).to_string());
-                    // Use the canonical actor name, not the raw text: the log
-                    // writes "A giant" and "a giant" for the same creature, and
-                    // keying on the literal string splits one attacker in two.
-                    let source_name = enc
-                        .actors
-                        .get(&source.key())
-                        .map(|s| s.name.clone())
-                        .unwrap_or_else(|| source.display(&player));
-                    let t = enc.entry(target, &player);
-                    t.damage_taken += *amount;
-                    t.last_action = entry.timestamp;
-                    if tgt_charmed {
-                        t.damage_taken_while_charmed += *amount;
-                    }
-                    *t.damage_taken_by_kind.entry(label).or_default() += *amount;
-                    let ai = t.damage_taken_by_ability.entry(ability_in).or_default();
-                    if ai.kind.is_empty() {
-                        ai.kind = kind_label(*kind).to_string();
-                    }
-                    ai.record_hit(*amount, crit);
-                    *t.damage_taken_by_source
-                        .entry(source_name.clone())
-                        .or_default() += *amount;
-                    // Not when it was you: Cannibalize made the player the
-                    // opponent, and the fight was titled after them.
-                    if src_is_you && !hit_yourself {
-                        t.damaged_by_you = true;
-                    }
-                    if target.is_you() && !hit_yourself {
-                        // Engagement in this fight, recorded on the attacker.
-                        // Set here rather than read off the session-wide
-                        // `hostile` set; see `fought_you`.
-                        engaged_you = true;
-                        incoming = Some(IncomingHit {
-                            at: entry.timestamp,
-                            source: source_name,
-                            ability: ability_label,
-                            amount: *amount,
-                        });
-                    }
-                }
-                if engaged_you {
-                    enc.entry(source, &player).fought_you = true;
-                }
-                // On the time axis, once, for both sides of the hit. After
-                // `enc.entry` above rather than inside it: the source needs a
-                // canonical key, and `entry` is what creates one.
-                enc.note_ticks(entry.timestamp, &source.key(), *amount, target.is_you());
-                // Buffered outside the encounter so a death that opens its own
-                // encounter still has the run-up available.
-                if let Some(hit) = incoming {
-                    self.recent_incoming.push(hit);
-                    let cutoff = entry.timestamp - DEATH_WINDOW;
-                    self.recent_incoming.retain(|h| h.at >= cutoff);
-                }
-                self.last_combat = entry.timestamp;
-                enc.end = entry.timestamp;
-            }
-            Event::Miss {
-                source,
-                target,
-                ability,
-                flags,
-            } => {
-                self.ensure_open(entry.timestamp);
-                let player = self.player.clone();
-                let enc = self.current.as_mut().unwrap();
-                let name = ability.clone().unwrap_or_else(|| "melee".to_string());
-                {
-                    let s = enc.entry(source, &player);
-                    s.misses += 1;
-                    s.by_ability.entry(name.clone()).or_default().misses += 1;
-                    // A flurry that misses is still a flurry.
-                    for f in flags.names() {
-                        *s.swings_by_flag.entry(f.to_string()).or_default() += 1;
-                    }
-                }
-                if source.is_you() {
-                    enc.note_timeline(entry.timestamp, &name, Outcome::Miss, 0, "melee");
-                }
-                enc.entry(target, &player).attacks_missed += 1;
-                self.last_combat = entry.timestamp;
-                enc.end = entry.timestamp;
-            }
-            Event::Avoided {
-                source,
-                target,
-                how,
-                flags,
-            } => {
-                self.ensure_open(entry.timestamp);
-                let player = self.player.clone();
-                let enc = self.current.as_mut().unwrap();
-                {
-                    let s = enc.entry(source, &player);
-                    s.misses += 1;
-                    *s.swings_stopped_by.entry(how.clone()).or_default() += 1;
-                    // A flurry stopped by a parry still flurried.
-                    for f in flags.names() {
-                        *s.swings_by_flag.entry(f.to_string()).or_default() += 1;
-                    }
-                }
-                {
-                    let t = enc.entry(target, &player);
-                    t.avoided += 1;
-                    *t.avoided_by.entry(how.clone()).or_default() += 1;
-                }
-                if target.is_you() {
-                    enc.entry(source, &player).fought_you = true;
-                }
-                // Counted as a miss on the timeline for the same reason the
-                // meter counts it as one: from your side, the swing produced
-                // nothing. The log names no ability on these lines.
-                if source.is_you() {
-                    enc.note_timeline(entry.timestamp, "melee", Outcome::Miss, 0, "melee");
-                }
-                self.last_combat = entry.timestamp;
-                enc.end = entry.timestamp;
-            }
-            Event::Heal {
-                source,
-                target,
-                amount,
-                attempted,
-                spell,
-                over_time,
-                flags,
-            } => {
-                // Healing alone does not open a fight; out-of-combat healing is
-                // constant in EverQuest and would glue everything together.
-                if self.current.is_none() {
-                    return closed;
-                }
-                let player = self.player.clone();
-                let enc = self.current.as_mut().unwrap();
-                let src_is_you = source.is_you();
-                // Unnamed heals still need a bucket, or a healer's breakdown
-                // silently loses everything the client did not name.
-                let spell_name = spell.clone().unwrap_or_else(|| {
-                    if *over_time { "heal over time" } else { "heal" }.to_string()
-                });
-                let crit = flags.is_crit();
-                // The mechanism, recorded for the same reason damage records
-                // it: one cast of a heal-over-time lands a dozen ticks, and
-                // without knowing which rows are ticks their count reads as a
-                // count of casts.
-                let heal_kind = if *over_time { "hot" } else { "heal" };
-                {
-                    let s = enc.entry(source, &player);
-                    s.healing_done += *amount;
-                    s.heals += 1;
-                    if crit {
-                        s.heal_crits += 1;
-                    }
-                    // Only from lines that stated both numbers. Treating a
-                    // one-number line as zero overheal would read as "none
-                    // wasted" when the truth is that the client did not say.
-                    if let Some(full) = attempted {
-                        s.heals_measured_for_overheal += 1;
-                        s.healing_attempted += *full;
-                        s.over_healing += full.saturating_sub(*amount);
-                    }
-                    let a = s.healing_by_spell.entry(spell_name.clone()).or_default();
-                    if a.kind.is_empty() {
-                        a.kind = heal_kind.to_string();
-                    }
-                    a.record_hit(*amount, crit);
-                }
-                // Your own healing on the timeline, on the same footing as
-                // your damage. A heal-over-time is a duration effect like any
-                // other and its lane is drawn as the stretch it ran, which is
-                // the question it raises; before this, healing had no place on
-                // the chart at all.
-                if src_is_you {
-                    let outcome = if crit { Outcome::Crit } else { Outcome::Hit };
-                    enc.note_timeline(entry.timestamp, &spell_name, outcome, *amount, heal_kind);
-                }
-                {
-                    let t = enc.entry(target, &player);
-                    t.healing_received += *amount;
-                    if src_is_you {
-                        t.healed_by_you = true;
-                    }
-                }
-            }
-            Event::Death { victim, killer } => {
-                self.ensure_open(entry.timestamp);
-                let player = self.player.clone();
-                let enc = self.current.as_mut().unwrap();
-                // A creature killed by something of its own name is the same
-                // proof a same-name attack is, and it is the last thing the
-                // pair does — worth catching, since a short fight may produce
-                // no attack line naming both.
-                let shared_name = killer
-                    .as_ref()
-                    .is_some_and(|k| !k.is_you() && k.key() == victim.key());
-                {
-                    let v = enc.entry(victim, &player);
-                    v.deaths += 1;
-                    if shared_name {
-                        v.name_shared = true;
-                    }
-                }
-                if let Some(k) = killer {
-                    enc.entry(k, &player).killing_blows += 1;
-                }
-                // Only your own deaths get a post-mortem: the buffer only
-                // holds damage aimed at you, so attaching it to a mob's death
-                // would be nonsense.
-                let (final_blows, damage_in_window) = if victim.is_you() {
-                    let cutoff = entry.timestamp - DEATH_WINDOW;
-                    let mut blows: Vec<IncomingHit> = self
-                        .recent_incoming
-                        .iter()
-                        .filter(|h| h.at >= cutoff)
-                        .cloned()
-                        .collect();
-                    let total = blows.iter().map(|h| h.amount).sum();
-                    blows.reverse();
-                    blows.truncate(DEATH_BLOWS_SHOWN);
-                    (blows, total)
-                } else {
-                    (Vec::new(), 0)
-                };
-                enc.deaths.push(DeathRecord {
-                    timestamp: entry.timestamp,
-                    victim: victim.display(&player),
-                    killer: killer.as_ref().map(|k| k.display(&player)),
-                    final_blows,
-                    damage_in_window,
-                });
-                self.last_combat = entry.timestamp;
-                enc.end = entry.timestamp;
-                // Nothing keeps running on a corpse, so every span still open
-                // on it stops here rather than being drawn to its predicted
-                // end well past the kill.
-                {
-                    let name = victim.display(&self.player);
-                    self.end_effect(entry.timestamp, &name, None);
-                }
-                // A corpse is not a pet. Nothing else would ever drop it: the
-                // live set is deliberately kept across encounters, and a dead
-                // creature casts no more spells to wear off, so without this
-                // the charm outlives the kill for the rest of the session.
-                self.end_charm(entry.timestamp, victim, false);
-            }
+            Event::Damage { .. } => self.on_damage(entry),
+            Event::Miss { .. } => self.on_miss(entry),
+            Event::Avoided { .. } => self.on_avoided(entry),
+            Event::Heal { .. } => self.on_heal(entry),
+            Event::Death { .. } => self.on_death(entry),
             Event::Loot {
                 item,
                 quantity,
@@ -945,6 +437,569 @@ impl EncounterTracker {
             _ => {}
         }
         closed
+    }
+
+    /// A pet attacks: who owns it, and the fight it starts.
+    fn on_pet_attack(&mut self, entry: &LogEntry) {
+        let Event::PetAttack { pet, .. } = &entry.event else {
+            return;
+        };
+        // Only something you control calls you Master — but a summoned
+        // pet says it too, so this proves ownership, not charm.
+        let player = self.player.clone();
+        let summoned = self.is_summoned(pet);
+        self.set_pet_owner(pet, &player, summoned);
+        // Calling it a charm needs evidence of its own, not merely the
+        // absence of evidence of summoning. `is_summoned` recognises
+        // the naming conventions and whatever `/pet leader` has
+        // answered, and that misses a magician's pet entirely — five
+        // creatures in these logs that never once attacked the player
+        // were being counted as charmed, and one was still on the
+        // overlay weeks later. Having fought you is what a summoned pet
+        // never does.
+        //
+        // Deliberately not folded into `is_summoned`: that verdict is
+        // recorded permanently in `summoned`, and a mob charmed before
+        // it ever swung at you would be branded a pet for good.
+        if !summoned && self.hostile.contains(&pet.key()) {
+            // For a charming class this line is the primary evidence a
+            // mob has switched sides: the pet announces itself when
+            // ordered to attack, and the spell that took hold often
+            // cannot be named from the log at all.
+            self.charmed.insert(pet.key(), pet.display(&player));
+            // Start the clock too, or the charm is held but never
+            // timed: this is the only evidence of charm a log gives
+            // for a spell that could not be named, and without a start
+            // there is no span for `end_charm` to close, so uptime and
+            // the break count both stay at zero for the whole session.
+            //
+            // `or_insert`, because the pet repeats this line on every
+            // attack order — dozens of times in one fight — and
+            // restarting the clock at each one would report a charm
+            // that was never held for longer than a single order.
+            self.charm_since.entry(pet.key()).or_insert(entry.timestamp);
+            if let Some(enc) = self.current.as_mut() {
+                let st = enc.entry(pet, &player);
+                st.charmed_by_you = true;
+                // Safe to call it charm on screen now: the objection
+                // was that a summoned pet says the same words, and a
+                // summoned pet has not spent the evening hitting you.
+                st.charm_seen = true;
+            }
+        }
+    }
+
+    /// Somebody else begins a cast.
+    fn on_others_cast(&mut self, entry: &LogEntry) {
+        let Event::CastStart { source, spell, .. } = &entry.event else {
+            return;
+        };
+        let key = source.key();
+        let mine = self.pet_owners.get(&key).is_some_and(|o| *o == self.player)
+            || self.charmed.contains_key(&key);
+        // Anyone already in the open fight -- a groupmate, the
+        // creature itself -- has the cast counted too, so a breakdown
+        // can say who cast what. Already in it, never added by it: a
+        // cast still neither opens a fight nor makes its caster a
+        // combatant.
+        let fighting = self
+            .current
+            .as_ref()
+            .is_some_and(|enc| enc.actors.contains_key(&key));
+        if !mine && !fighting {
+            // `closed`, not `None`: the idle check at the top of this
+            // function may have just closed a fight, and returning
+            // `None` threw it away. A dungeon is full of creatures
+            // casting at each other, so the first line after a lull is
+            // very often one of theirs — and that fight, kill and loot
+            // and all, never reached the caller. 152 of 3388 fights
+            // were missing from one character's history this way, and
+            // six in ten across a caster-heavy stretch of Unrest.
+            // The only trace it left was a gap in the encounter ids.
+            return;
+        }
+        let player = self.player.clone();
+        if let Some(enc) = self.current.as_mut() {
+            enc.entry(source, &player)
+                .by_ability
+                .entry(spell.to_string())
+                .or_default()
+                .casts += 1;
+        }
+    }
+
+    /// A pet names its leader.
+    fn on_pet_leader(&mut self, entry: &LogEntry) {
+        let Event::PetLeader { pet, leader, .. } = &entry.event else {
+            return;
+        };
+        // A creature that names a leader is a pet by definition. It
+        // was also taken as proof of *summoning*, on the reasoning
+        // that a charmed mob is not on anybody's pet window — and the
+        // game disagrees. `/pet leader` typed at a charmed fire giant
+        // answered "My leader is Tharn", which under the old rule filed
+        // it as summoned and so excluded it from charm bookkeeping
+        // from that moment on: uptime and breaks silently stopped
+        // being counted for a creature still plainly charmed.
+        //
+        // So the command proves whose it is, and summoning is claimed
+        // only when nothing says the creature is charmed. That still
+        // catches the case this was for — a magician's pet whose
+        // generated name matches no convention, which `/pet leader` is
+        // the only way to identify at all.
+        //
+        // Not held is not enough: asked in the moment a charm has
+        // lapsed, the answer comes from a creature outside the charmed
+        // set, and the brand is permanent. One that has ever hit you
+        // was a mob first, and nothing you summoned has done that.
+        let owner = leader.display(&self.player);
+        let key = pet.key();
+        let summoned = !self.charmed.contains_key(&key) && !self.hostile.contains(&key);
+        self.set_pet_owner(pet, &owner, summoned);
+    }
+
+    /// Damage, anybody's, to anybody.
+    fn on_damage(&mut self, entry: &LogEntry) {
+        let Event::Damage {
+            source,
+            target,
+            amount,
+            kind,
+            ability,
+            flags,
+            ..
+        } = &entry.event
+        else {
+            return;
+        };
+        self.ensure_open(entry.timestamp);
+        let crit = flags.is_crit();
+        let player = self.player.clone();
+        let mut src_charmed = self.charmed.contains_key(&source.key());
+        // The target's own charm state, which is what decides
+        // whether a hit landing on it was landing on an enemy.
+        let tgt_charmed = self.charmed.contains_key(&target.key());
+        // Blows in either direction count: the game gives you no way to
+        // attack a pet of your own summoning, so having swung at a
+        // creature says it was an enemy just as plainly as being hit
+        // by it does.
+        if source.is_you() {
+            self.hostile.insert(target.key());
+        }
+        if target.is_you() {
+            self.hostile.insert(source.key());
+            // A creature you are holding does not attack you. When one
+            // does, the charm is over, and for a charm known only from
+            // a "Master" line this is the only line in the log that
+            // says so — there is no named spell to wear off.
+            //
+            // Done before the credit below rather than after, so the
+            // blow that ended the charm is not counted as your pet's
+            // work and added to your own damage.
+            if src_charmed {
+                self.end_charm(entry.timestamp, source, true);
+                src_charmed = false;
+            }
+            // Pet attribution is remembered across fights on purpose:
+            // the line naming an owner comes once and the pet fights
+            // all evening. A charmed mob gets that record too, and it
+            // outlives the charm by however long the log runs — a
+            // flighty fiend charmed on 31 July was still filed as your
+            // pet on 19 August, its damage credited to you while it
+            // was beating on you in the same fight.
+            //
+            // Being hit by it settles the question, whatever the
+            // record says and however it was arrived at. Nothing of
+            // your own turns on you.
+            //
+            // That has to include the `summoned` brand. It is inferred
+            // — `/pet leader` answers "My leader is Tharn" for a charmed
+            // mob just as readily as for a conjured one, so the verdict
+            // rests on whether the charm was known to be held at that
+            // instant, and a charm the log never named is not. A fire
+            // giant warrior charmed on 12 August was asked `/pet
+            // leader` a moment after its charm lapsed, was recorded as
+            // summoned for good, and a week later was still the
+            // player's pet in Nagafen's Lair while fighting them.
+            //
+            // Only what was attributed to *you* is dropped. Another
+            // player's pet hitting you says nothing about whose it is.
+            let was_yours = self
+                .pet_owners
+                .get(&source.key())
+                .is_some_and(|o| *o == player);
+            if was_yours {
+                self.pet_owners.remove(&source.key());
+                self.summoned.remove(&source.key());
+                if let Some(enc) = self.current.as_mut() {
+                    if let Some(st) = enc.actors.get_mut(&source.key()) {
+                        st.owned_by_you = false;
+                        st.owner = None;
+                        st.summoned = false;
+                    }
+                }
+            }
+        }
+        // A pet is summoned once and fights all evening, while the
+        // line that named its owner came in some earlier pull. Carry
+        // the attribution forward so every fight credits it, not just
+        // the one where `/pet leader` happened to be typed.
+        let src_owner = self.pet_owners.get(&source.key()).cloned();
+        let src_summoned = self.summoned.contains(&source.key());
+        let enc = self.current.as_mut().unwrap();
+
+        let ability_name = ability
+            .clone()
+            .unwrap_or_else(|| kind_label(*kind).to_string());
+        let ability_label = ability_name.clone();
+        let mut incoming: Option<IncomingHit> = None;
+        let src_is_you = source.is_you();
+        // A spell cast on yourself for a price. Its damage is real and
+        // stays in the totals, but it was never aimed at anything.
+        let hit_yourself = src_is_you && target.is_you();
+        // Two creatures of the same name, proved by one attacking the
+        // other: the log writes both as the same actor, so this line
+        // is the only evidence they were ever two.
+        let shared_name = !src_is_you && source.key() == target.key();
+        {
+            let s = enc.entry(source, &player);
+            s.damage_done += *amount;
+            s.hits += 1;
+            if crit {
+                s.crits += 1;
+            }
+            if src_charmed {
+                s.charmed_by_you = true;
+                s.damage_while_charmed += *amount;
+            }
+            if let Some(owner) = &src_owner {
+                s.owned_by_you = owner == &player;
+                s.summoned |= src_summoned;
+                s.owner = Some(owner.clone());
+            }
+            let label = kind_label(*kind).to_string();
+            *s.damage_by_kind.entry(label.clone()).or_default() += *amount;
+            *s.hits_by_kind.entry(label.clone()).or_default() += 1;
+            for f in flags.names() {
+                *s.swings_by_flag.entry(f.to_string()).or_default() += 1;
+            }
+            if crit {
+                *s.crits_by_kind.entry(label).or_default() += 1;
+                // Also by cause. A hit can carry more than one crit
+                // flag in principle, so this can exceed `crits` — it is
+                // a tally of mechanisms, not a second count of hits.
+                for k in flags.crit_kinds() {
+                    *s.crits_by_flag.entry(k.to_string()).or_default() += 1;
+                }
+            }
+            let a = s.by_ability.entry(ability_name).or_default();
+            if a.kind.is_empty() {
+                a.kind = kind_label(*kind).to_string();
+            }
+            if hit_yourself {
+                a.self_inflicted = true;
+            }
+            if shared_name {
+                s.name_shared = true;
+            }
+            s.last_action = entry.timestamp;
+            a.record_hit(*amount, crit);
+            if let Some(f) = flags.finisher() {
+                let e = a.finishers.entry(f.to_string()).or_default();
+                e.0 += 1;
+                e.1 += *amount;
+            }
+            if hit_yourself {
+                s.self_damage += *amount;
+            }
+        }
+        if src_is_you {
+            let outcome = if crit { Outcome::Crit } else { Outcome::Hit };
+            enc.note_timeline(
+                entry.timestamp,
+                &ability_label,
+                outcome,
+                *amount,
+                kind_label(*kind),
+            );
+        }
+        let mut engaged_you = false;
+        {
+            let label = kind_label(*kind).to_string();
+            let ability_in = ability
+                .clone()
+                .unwrap_or_else(|| kind_label(*kind).to_string());
+            // Use the canonical actor name, not the raw text: the log
+            // writes "A giant" and "a giant" for the same creature, and
+            // keying on the literal string splits one attacker in two.
+            let source_name = enc
+                .actors
+                .get(&source.key())
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| source.display(&player));
+            let t = enc.entry(target, &player);
+            t.damage_taken += *amount;
+            t.last_action = entry.timestamp;
+            if tgt_charmed {
+                t.damage_taken_while_charmed += *amount;
+            }
+            *t.damage_taken_by_kind.entry(label).or_default() += *amount;
+            let ai = t.damage_taken_by_ability.entry(ability_in).or_default();
+            if ai.kind.is_empty() {
+                ai.kind = kind_label(*kind).to_string();
+            }
+            ai.record_hit(*amount, crit);
+            *t.damage_taken_by_source
+                .entry(source_name.clone())
+                .or_default() += *amount;
+            // Not when it was you: Cannibalize made the player the
+            // opponent, and the fight was titled after them.
+            if src_is_you && !hit_yourself {
+                t.damaged_by_you = true;
+            }
+            if target.is_you() && !hit_yourself {
+                // Engagement in this fight, recorded on the attacker.
+                // Set here rather than read off the session-wide
+                // `hostile` set; see `fought_you`.
+                engaged_you = true;
+                incoming = Some(IncomingHit {
+                    at: entry.timestamp,
+                    source: source_name,
+                    ability: ability_label,
+                    amount: *amount,
+                });
+            }
+        }
+        if engaged_you {
+            enc.entry(source, &player).fought_you = true;
+        }
+        // On the time axis, once, for both sides of the hit. After
+        // `enc.entry` above rather than inside it: the source needs a
+        // canonical key, and `entry` is what creates one.
+        enc.note_ticks(entry.timestamp, &source.key(), *amount, target.is_you());
+        // Buffered outside the encounter so a death that opens its own
+        // encounter still has the run-up available.
+        if let Some(hit) = incoming {
+            self.recent_incoming.push(hit);
+            let cutoff = entry.timestamp - DEATH_WINDOW;
+            self.recent_incoming.retain(|h| h.at >= cutoff);
+        }
+        self.last_combat = entry.timestamp;
+        enc.end = entry.timestamp;
+    }
+
+    /// A swing that missed.
+    fn on_miss(&mut self, entry: &LogEntry) {
+        let Event::Miss {
+            source,
+            target,
+            ability,
+            flags,
+            ..
+        } = &entry.event
+        else {
+            return;
+        };
+        self.ensure_open(entry.timestamp);
+        let player = self.player.clone();
+        let enc = self.current.as_mut().unwrap();
+        let name = ability.clone().unwrap_or_else(|| "melee".to_string());
+        {
+            let s = enc.entry(source, &player);
+            s.misses += 1;
+            s.by_ability.entry(name.clone()).or_default().misses += 1;
+            // A flurry that misses is still a flurry.
+            for f in flags.names() {
+                *s.swings_by_flag.entry(f.to_string()).or_default() += 1;
+            }
+        }
+        if source.is_you() {
+            enc.note_timeline(entry.timestamp, &name, Outcome::Miss, 0, "melee");
+        }
+        enc.entry(target, &player).attacks_missed += 1;
+        self.last_combat = entry.timestamp;
+        enc.end = entry.timestamp;
+    }
+
+    /// A blow avoided: dodged, parried, blocked, riposted.
+    fn on_avoided(&mut self, entry: &LogEntry) {
+        let Event::Avoided {
+            source,
+            target,
+            how,
+            flags,
+            ..
+        } = &entry.event
+        else {
+            return;
+        };
+        self.ensure_open(entry.timestamp);
+        let player = self.player.clone();
+        let enc = self.current.as_mut().unwrap();
+        {
+            let s = enc.entry(source, &player);
+            s.misses += 1;
+            *s.swings_stopped_by.entry(how.clone()).or_default() += 1;
+            // A flurry stopped by a parry still flurried.
+            for f in flags.names() {
+                *s.swings_by_flag.entry(f.to_string()).or_default() += 1;
+            }
+        }
+        {
+            let t = enc.entry(target, &player);
+            t.avoided += 1;
+            *t.avoided_by.entry(how.clone()).or_default() += 1;
+        }
+        if target.is_you() {
+            enc.entry(source, &player).fought_you = true;
+        }
+        // Counted as a miss on the timeline for the same reason the
+        // meter counts it as one: from your side, the swing produced
+        // nothing. The log names no ability on these lines.
+        if source.is_you() {
+            enc.note_timeline(entry.timestamp, "melee", Outcome::Miss, 0, "melee");
+        }
+        self.last_combat = entry.timestamp;
+        enc.end = entry.timestamp;
+    }
+
+    /// A heal, anybody's.
+    fn on_heal(&mut self, entry: &LogEntry) {
+        let Event::Heal {
+            source,
+            target,
+            amount,
+            attempted,
+            spell,
+            over_time,
+            flags,
+            ..
+        } = &entry.event
+        else {
+            return;
+        };
+        // Healing alone does not open a fight; out-of-combat healing is
+        // constant in EverQuest and would glue everything together.
+        if self.current.is_none() {
+            return;
+        }
+        let player = self.player.clone();
+        let enc = self.current.as_mut().unwrap();
+        let src_is_you = source.is_you();
+        // Unnamed heals still need a bucket, or a healer's breakdown
+        // silently loses everything the client did not name.
+        let spell_name = spell
+            .clone()
+            .unwrap_or_else(|| if *over_time { "heal over time" } else { "heal" }.to_string());
+        let crit = flags.is_crit();
+        // The mechanism, recorded for the same reason damage records
+        // it: one cast of a heal-over-time lands a dozen ticks, and
+        // without knowing which rows are ticks their count reads as a
+        // count of casts.
+        let heal_kind = if *over_time { "hot" } else { "heal" };
+        {
+            let s = enc.entry(source, &player);
+            s.healing_done += *amount;
+            s.heals += 1;
+            if crit {
+                s.heal_crits += 1;
+            }
+            // Only from lines that stated both numbers. Treating a
+            // one-number line as zero overheal would read as "none
+            // wasted" when the truth is that the client did not say.
+            if let Some(full) = attempted {
+                s.heals_measured_for_overheal += 1;
+                s.healing_attempted += *full;
+                s.over_healing += full.saturating_sub(*amount);
+            }
+            let a = s.healing_by_spell.entry(spell_name.clone()).or_default();
+            if a.kind.is_empty() {
+                a.kind = heal_kind.to_string();
+            }
+            a.record_hit(*amount, crit);
+        }
+        // Your own healing on the timeline, on the same footing as
+        // your damage. A heal-over-time is a duration effect like any
+        // other and its lane is drawn as the stretch it ran, which is
+        // the question it raises; before this, healing had no place on
+        // the chart at all.
+        if src_is_you {
+            let outcome = if crit { Outcome::Crit } else { Outcome::Hit };
+            enc.note_timeline(entry.timestamp, &spell_name, outcome, *amount, heal_kind);
+        }
+        {
+            let t = enc.entry(target, &player);
+            t.healing_received += *amount;
+            if src_is_you {
+                t.healed_by_you = true;
+            }
+        }
+    }
+
+    /// A death in or out of a fight.
+    fn on_death(&mut self, entry: &LogEntry) {
+        let Event::Death { victim, killer, .. } = &entry.event else {
+            return;
+        };
+        self.ensure_open(entry.timestamp);
+        let player = self.player.clone();
+        let enc = self.current.as_mut().unwrap();
+        // A creature killed by something of its own name is the same
+        // proof a same-name attack is, and it is the last thing the
+        // pair does — worth catching, since a short fight may produce
+        // no attack line naming both.
+        let shared_name = killer
+            .as_ref()
+            .is_some_and(|k| !k.is_you() && k.key() == victim.key());
+        {
+            let v = enc.entry(victim, &player);
+            v.deaths += 1;
+            if shared_name {
+                v.name_shared = true;
+            }
+        }
+        if let Some(k) = killer {
+            enc.entry(k, &player).killing_blows += 1;
+        }
+        // Only your own deaths get a post-mortem: the buffer only
+        // holds damage aimed at you, so attaching it to a mob's death
+        // would be nonsense.
+        let (final_blows, damage_in_window) = if victim.is_you() {
+            let cutoff = entry.timestamp - DEATH_WINDOW;
+            let mut blows: Vec<IncomingHit> = self
+                .recent_incoming
+                .iter()
+                .filter(|h| h.at >= cutoff)
+                .cloned()
+                .collect();
+            let total = blows.iter().map(|h| h.amount).sum();
+            blows.reverse();
+            blows.truncate(DEATH_BLOWS_SHOWN);
+            (blows, total)
+        } else {
+            (Vec::new(), 0)
+        };
+        enc.deaths.push(DeathRecord {
+            timestamp: entry.timestamp,
+            victim: victim.display(&player),
+            killer: killer.as_ref().map(|k| k.display(&player)),
+            final_blows,
+            damage_in_window,
+        });
+        self.last_combat = entry.timestamp;
+        enc.end = entry.timestamp;
+        // Nothing keeps running on a corpse, so every span still open
+        // on it stops here rather than being drawn to its predicted
+        // end well past the kill.
+        {
+            let name = victim.display(&self.player);
+            self.end_effect(entry.timestamp, &name, None);
+        }
+        // A corpse is not a pet. Nothing else would ever drop it: the
+        // live set is deliberately kept across encounters, and a dead
+        // creature casts no more spells to wear off, so without this
+        // the charm outlives the kill for the rest of the session.
+        self.end_charm(entry.timestamp, victim, false);
     }
 
     fn ensure_open(&mut self, timestamp: i64) {
