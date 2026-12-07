@@ -52,7 +52,11 @@ facts, no prose.
 - **EQTraders' recipe listings** are EQTraders' work, and are neither
   shipped nor read. The recipe book is built at runtime from recipes seen
   in the game: those the item sites have collected (eqldb, eqdb) and those
-  a local collector has seen. An older recipe book taken from EQTraders is
-  still in commits before `dd20058`, which removed it. No tag or release
-  points at those commits, and none ever will.
+  a local collector has seen. Before `dd20058`, `src/recipe.rs` built in
+  a book read from `assets/recipes.json`, which an import script grew from
+  EQTraders' listings; `dd20058` replaced it with the list of tools and the
+  test fixture above. That file and its import script are not in this
+  repository's history: the earlier commits hold only the code that names
+  them, and do not build as they stand. No tag or release points at those
+  commits, and none ever will.
 - The game's own art, and screenshot crops of it: none are shipped here.

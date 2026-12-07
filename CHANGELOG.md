@@ -88,6 +88,12 @@
   memory it was meant to bound were not; the error returned is still the
   first limit reached. Included quest lines are also gone through in place
   rather than copied whole first.
+- **`ASSETS.md` says what the public history holds of the old recipe
+  book.** It said the EQTraders-derived book was still in the commits
+  before `dd20058`. It is not: those commits hold only the code that read
+  `assets/recipes.json`, and neither that file nor its import script was
+  ever in this repository's history. The passage now says so, in all four
+  copies.
 - **Recipe books load in time proportional to their size.** Merging a book
   compared each recipe with every one already loaded, so loading time grew
   with the square of the book: a quarter of a second for 2,400 recipes in
