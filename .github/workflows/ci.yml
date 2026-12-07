@@ -145,12 +145,25 @@ jobs:
             cmp LICENSE crates/$c/LICENSE
             cargo package --list --locked -p $c | grep -qx LICENSE
           done
+      # Each package ships the shared README, so whatever it links to by a
+      # relative path must ship beside it: ASSETS.md is copied into every
+      # crate, the same as the root's.
+      - name: README links resolve in every package
+        run: |
+          links=$(grep -oE '\]\([^):#]+\)' README.md | sed 's/^](//; s/)$//')
+          for c in norrlog-core norrlog-api norrlog-engine; do
+            cmp ASSETS.md crates/$c/ASSETS.md
+            cargo package --list --locked -p $c > "$RUNNER_TEMP/files"
+            for t in $links; do
+              grep -qxF "$t" "$RUNNER_TEMP/files" || { echo "$c: README links $t, which is not in the package"; exit 1; }
+            done
+          done
       - name: Nothing unintended in a package
         run: |
           # Only these may ship. A log, a checkpoint or a settings file
           # beside the sources would fail here before it reached a registry.
           for c in norrlog-core norrlog-api norrlog-engine; do
             stray=$(cargo package --list --locked -p $c | grep -vE \
-              '^(src/.*\.rs|assets/.*\.(json|txt)|examples/[^/]+\.rs|tests/[^/]+\.rs|build\.rs|Cargo\.(toml|toml\.orig|lock)|\.cargo_vcs_info\.json|LICENSE|README\.md)$' || true)
+              '^(src/.*\.rs|assets/.*\.(json|txt)|examples/[^/]+\.rs|tests/[^/]+\.rs|build\.rs|Cargo\.(toml|toml\.orig|lock)|\.cargo_vcs_info\.json|LICENSE|README\.md|ASSETS\.md)$' || true)
             if [ -n "$stray" ]; then echo "$c would ship:"; echo "$stray"; exit 1; fi
           done

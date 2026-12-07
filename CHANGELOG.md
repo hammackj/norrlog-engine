@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The README's link to `ASSETS.md` works in the published crates.** Each
+  crate's package now carries `ASSETS.md`, which says where the bundled
+  data comes from, beside the shared README that links to it. Before, the
+  link pointed at a file no package contained.
 - **`Engine::moved_xp_bar` and `Engine::moved_xp_bar_saved`.** Look at a
   bar reading carried over a level-up without marking it saved, and mark it
   once the save has gone through, so a failed save is tried again.
