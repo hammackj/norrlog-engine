@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-07)
 
 - **Coin and bestiary reports can say they cover only a load window.**
   When a daemon follows a log from a window and has no stored history for
