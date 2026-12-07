@@ -56,6 +56,16 @@
   quest-line estimate of what is held (without an inventory dump, or since
   the last one) is worked out the same way, where it used to net every
   move before stopping at zero.
+- **Quest alternatives use only what the one taken needs.** Each
+  alternative ("any one of these") is now checked against the items there
+  are before any of them, and only the one taken keeps the items it uses
+  and its lines on the shopping list; of several done, the one whose items
+  the rest of the quest line wants least is taken. Before, every
+  alternative used up what it matched, so holding one of each of A and B
+  for "A or B, then B" still asked for another B, and one alternative done
+  removed every shopping row named like another alternative, including an
+  earlier line's that still needed it.
+
 - **Large quest item counts no longer overflow.** When several lines ask
   for the same item from the same place, their counts are summed wide and
   a `Need` row's `count` and `have` stay at `u32::MAX` when the total is

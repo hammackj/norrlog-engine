@@ -724,8 +724,18 @@ pub struct Extra {
 struct Eval<'a> {
     ev: &'a Evidence,
     extra: &'a Extra,
+    /// The quest line being evaluated, for what it asks for in all.
+    root: &'a [Node],
     /// Items left to hand out, by key.
     pool: HashMap<String, u64>,
+    /// While an alternative is gone through, what it took from
+    /// [`Self::pool`]: each key and what it held before, to put back.
+    journal: Vec<(String, Option<u64>)>,
+    /// Alternatives open, one inside another.
+    branching: usize,
+    /// How many of each item the whole quest line asks for, worked out the
+    /// first time alternatives have to be chosen between.
+    wanted: Option<HashMap<String, u64>>,
     needs: Vec<Need>,
     ready: Vec<Ready>,
     /// The quest lines being expanded, outermost first: one that includes
@@ -777,6 +787,196 @@ impl Eval<'_> {
         };
         self.pool.insert(k.to_string(), n);
         n
+    }
+
+    /// Set what is left of an item, noting what it was while an
+    /// alternative is being tried so it can be put back.
+    fn set_pool(&mut self, k: String, n: u64) {
+        let was = self.pool.insert(k.clone(), n);
+        if self.branching > 0 {
+            self.journal.push((k, was));
+        }
+    }
+
+    /// Put [`Self::pool`] back as it was when the journal was `mark` long.
+    fn roll_back(&mut self, mark: usize) {
+        for (k, was) in self.journal.drain(mark..).rev() {
+            match was {
+                Some(n) => self.pool.insert(k, n),
+                None => self.pool.remove(&k),
+            };
+        }
+    }
+
+    /// How many of each item the lines in `parts` ask for, included quest
+    /// lines and all: tools and optional lines aside, every line counted as
+    /// written. Within [`Self::limits`]' depth, and each included quest
+    /// line worked out once.
+    fn asked(
+        &self,
+        parts: &[Node],
+        quests: &[Questline],
+        depth: usize,
+        seen: &mut HashMap<String, HashMap<String, u64>>,
+        out: &mut HashMap<String, u64>,
+    ) {
+        if depth >= self.limits.depth {
+            return;
+        }
+        for p in parts {
+            if let (Some(i), false, false) = (&p.item, p.tool, p.optional) {
+                let n = out.entry(item_key(i)).or_default();
+                *n = n.saturating_add(u64::from(p.count));
+            }
+            if let Some(q) = p
+                .include
+                .as_ref()
+                .and_then(|inc| quests.iter().find(|q| &q.id == inc))
+            {
+                // Marked before it is gone through, so a ring ends here.
+                if !seen.contains_key(&q.id) {
+                    seen.insert(q.id.clone(), HashMap::new());
+                    let mut inner = HashMap::new();
+                    self.asked(&q.parts, quests, depth + 1, seen, &mut inner);
+                    seen.insert(q.id.clone(), inner);
+                }
+                for (k, n) in &seen[&q.id] {
+                    let m = out.entry(k.clone()).or_default();
+                    *m = m.saturating_add(*n);
+                }
+            }
+            self.asked(&p.parts, quests, depth + 1, seen, out);
+        }
+    }
+
+    /// Alternatives, `parts` of a node with `any`: each is gone through
+    /// against what there is before any of them, and only the one taken
+    /// keeps what it used and what it adds to the shopping list. Of those
+    /// done, the one whose items the rest of the quest line wants least is
+    /// taken, the first on a tie; with none done, each stays listed and
+    /// what any of them counted toward itself stays set aside.
+    fn alternatives(
+        &mut self,
+        parts: &[Node],
+        id: &str,
+        covered: bool,
+        quests: &[Questline],
+        s: &mut LineState,
+    ) {
+        struct Tried {
+            done: bool,
+            pool: Vec<(String, u64)>,
+            needs: Vec<Need>,
+            ready: Vec<Ready>,
+        }
+        let (needs_at, ready_at) = (self.needs.len(), self.ready.len());
+        let mut tried: Vec<Tried> = Vec::new();
+        let mut seen: HashMap<String, u32> = HashMap::new();
+        self.branching += 1;
+        for p in parts {
+            let mark = self.journal.len();
+            let line = self.part(p, id, covered, quests, &mut seen);
+            let mut pool: Vec<(String, u64)> = Vec::new();
+            for (k, _) in &self.journal[mark..] {
+                if !pool.iter().any(|(x, _)| x == k) {
+                    pool.push((k.clone(), self.pool[k]));
+                }
+            }
+            self.roll_back(mark);
+            tried.push(Tried {
+                done: line.done,
+                pool,
+                needs: self.needs.split_off(needs_at),
+                ready: self.ready.split_off(ready_at),
+            });
+            s.parts.push(line);
+            if self.spent() {
+                break;
+            }
+        }
+        self.branching -= 1;
+
+        let done: Vec<usize> = (0..tried.len()).filter(|i| tried[*i].done).collect();
+        let take = match done.as_slice() {
+            [] => None,
+            [one] => Some(*one),
+            _ if done.iter().all(|i| tried[*i].pool.is_empty()) => Some(done[0]),
+            _ => {
+                // What the rest of the quest line asks for, and what would
+                // be short of it after each choice.
+                if self.wanted.is_none() {
+                    let mut all = HashMap::new();
+                    self.asked(self.root, quests, 0, &mut HashMap::new(), &mut all);
+                    self.wanted = Some(all);
+                }
+                let mut here = HashMap::new();
+                self.asked(parts, quests, 0, &mut HashMap::new(), &mut here);
+                let wanted = self.wanted.as_ref().unwrap();
+                let rest = |k: &str| Self::of(wanted, k).saturating_sub(Self::of(&here, k));
+                let mut keys: Vec<&String> = done
+                    .iter()
+                    .flat_map(|i| tried[*i].pool.iter().map(|(k, _)| k))
+                    .collect();
+                keys.sort();
+                keys.dedup();
+                let short = |t: &Tried| -> u64 {
+                    keys.iter()
+                        .map(|k| {
+                            let left = t
+                                .pool
+                                .iter()
+                                .find(|(x, _)| x == *k)
+                                .map(|(_, n)| *n)
+                                // Put back as it was, and as every
+                                // alternative found it.
+                                .unwrap_or_else(|| Self::of(&self.pool, k));
+                            rest(k).saturating_sub(left)
+                        })
+                        .fold(0u64, u64::saturating_add)
+                };
+                done.iter().copied().min_by_key(|i| short(&tried[*i]))
+            }
+        };
+        match take {
+            Some(i) => {
+                let t = tried.swap_remove(i);
+                for (k, n) in t.pool {
+                    self.set_pool(k, n);
+                }
+                self.needs.extend(t.needs);
+                self.ready.extend(t.ready);
+            }
+            None => {
+                for t in tried {
+                    for (k, n) in t.pool {
+                        let n = self.pool.get(&k).map_or(n, |m| n.min(*m));
+                        self.set_pool(k, n);
+                    }
+                    self.needs.extend(t.needs);
+                    self.ready.extend(t.ready);
+                }
+            }
+        }
+    }
+
+    /// One line of a list of parts, its id made unique among `seen`.
+    fn part(
+        &mut self,
+        p: &Node,
+        id: &str,
+        covered: bool,
+        quests: &[Questline],
+        seen: &mut HashMap<String, u32>,
+    ) -> LineState {
+        let slug = slug(&p.label());
+        let k = seen.entry(slug.clone()).or_default();
+        *k += 1;
+        let pid = if *k == 1 {
+            format!("{id}/{slug}")
+        } else {
+            format!("{id}/{slug}~{k}")
+        };
+        self.line(p, pid, covered, quests)
     }
 
     /// Whether the line budget is used up: every list of parts still open
@@ -877,7 +1077,7 @@ impl Eval<'_> {
                 let avail = self.available(&k);
                 let take = avail.min(need);
                 if !n.tool {
-                    self.pool.insert(k.clone(), avail - take);
+                    self.set_pool(k.clone(), avail - take);
                 }
                 let made = Self::of(&self.ev.made, &k);
                 let why = (take > 0).then(|| {
@@ -1078,19 +1278,14 @@ impl Eval<'_> {
         quests: &[Questline],
         s: &mut LineState,
     ) {
+        if any {
+            return self.alternatives(parts, id, covered, quests, s);
+        }
         let mut seen: HashMap<String, u32> = HashMap::new();
         let mut done_titles: HashSet<String> = HashSet::new();
         for p in parts {
             let covered = covered || p.serves.as_ref().is_some_and(|t| done_titles.contains(t));
-            let slug = slug(&p.label());
-            let k = seen.entry(slug.clone()).or_default();
-            *k += 1;
-            let pid = if *k == 1 {
-                format!("{id}/{slug}")
-            } else {
-                format!("{id}/{slug}~{k}")
-            };
-            let line = self.line(p, pid, covered, quests);
+            let line = self.part(p, id, covered, quests, &mut seen);
             if let (true, Some(t)) = (line.done, &p.title) {
                 done_titles.insert(t.clone());
             }
@@ -1100,16 +1295,6 @@ impl Eval<'_> {
             if self.spent() {
                 break;
             }
-        }
-        // Of alternatives, one done is enough: the rest stop being asked for.
-        if any && s.parts.iter().any(|p| p.done) {
-            let gone: Vec<String> = s
-                .parts
-                .iter()
-                .filter(|p| !p.done)
-                .map(|p| p.label.clone())
-                .collect();
-            self.needs.retain(|need| !gone.contains(&need.item));
         }
     }
 }
@@ -1443,7 +1628,11 @@ fn evaluate_bounded(
     let mut e = Eval {
         ev,
         extra,
+        root: &q.parts,
         pool: HashMap::new(),
+        journal: Vec::new(),
+        branching: 0,
+        wanted: None,
         needs: Vec::new(),
         ready: Vec::new(),
         active: vec![q.id.clone()],
@@ -1707,6 +1896,99 @@ mod tests {
         assert_eq!((r.leaves_done, r.leaves), (0, u32::MAX));
     }
 
+    /// Alternatives `a` and `b`, in that order, inside a quest line.
+    fn either(a: &str, b: &str, before: &str, after: &str) -> Questline {
+        q(&format!(
+            r#"{{ "id": "pick", "name": "Pick", "about": "", "source": "",
+                "parts": [ {before}
+                    {{ "title": "Either", "any": true, "parts": [
+                        {{ "item": "{a}", "get": "drop" }},
+                        {{ "item": "{b}", "get": "drop" }}
+                    ]}}
+                    {after}
+                ] }}"#
+        ))
+    }
+
+    fn holding(items: &[&str]) -> Evidence {
+        let mut ev = Evidence {
+            keep_all: true,
+            ..Default::default()
+        };
+        for i in items {
+            ev.on_got(0, i, 1);
+        }
+        ev
+    }
+
+    /// Of alternatives only the one taken uses up what it is made of: with
+    /// one of each, "amber or beryl, then beryl" is done whichever way round
+    /// the alternatives are written.
+    #[test]
+    fn an_alternative_not_taken_leaves_its_item_for_later_lines() {
+        let ev = holding(&["Amber", "Beryl"]);
+        let after = r#", { "item": "Beryl", "get": "drop" }"#;
+        for (a, b) in [("Amber", "Beryl"), ("Beryl", "Amber")] {
+            let q = either(a, b, "", after);
+            let r = evaluate(&q, &[], &ev, &Extra::default());
+            assert!(r.parts.iter().all(|p| p.done), "{a} first: {:?}", r.parts);
+            assert!(r.needs.is_empty(), "{a} first: {:?}", r.needs);
+        }
+    }
+
+    /// One alternative done drops the others from the shopping list, and
+    /// only those: an earlier line asking for the same item as an
+    /// alternative not taken is still asked for.
+    #[test]
+    fn an_alternative_done_keeps_other_lines_for_the_same_item() {
+        let ev = holding(&["Amber"]);
+        let before = r#"{ "item": "Coral", "get": "drop" },"#;
+        for (a, b) in [("Amber", "Coral"), ("Coral", "Amber")] {
+            let q = either(a, b, before, "");
+            let r = evaluate(&q, &[], &ev, &Extra::default());
+            assert_eq!(
+                r.needs
+                    .iter()
+                    .map(|n| (n.item.as_str(), n.count))
+                    .collect::<Vec<_>>(),
+                [("Coral", 1)],
+                "{a} first"
+            );
+        }
+        // With none done, every alternative is still listed.
+        let q = either("Amber", "Coral", "", "");
+        let r = evaluate(&q, &[], &Evidence::default(), &Extra::default());
+        let mut items: Vec<_> = r.needs.iter().map(|n| n.item.as_str()).collect();
+        items.sort();
+        assert_eq!(items, ["Amber", "Coral"]);
+    }
+
+    /// The lines under an alternative not taken are not asked for either,
+    /// and the one taken keeps its own.
+    #[test]
+    fn an_alternative_not_taken_drops_its_parts_too() {
+        let q = q(
+            r#"{ "id": "nest", "name": "Nest", "about": "", "source": "",
+            "parts": [
+                { "title": "Either", "any": true, "parts": [
+                    { "title": "Long way", "parts": [
+                        { "item": "Amber", "get": "drop" },
+                        { "item": "Coral", "get": "drop" }
+                    ]},
+                    { "title": "Short way", "parts": [
+                        { "item": "Beryl", "get": "drop" }
+                    ]}
+                ]}
+            ] }"#,
+        );
+        let r = evaluate(&q, &[], &holding(&["Beryl"]), &Extra::default());
+        assert!(r.needs.is_empty(), "{:?}", r.needs);
+        let r = evaluate(&q, &[], &holding(&["Amber"]), &Extra::default());
+        let mut items: Vec<_> = r.needs.iter().map(|n| n.item.as_str()).collect();
+        items.sort();
+        assert_eq!(items, ["Beryl", "Coral"]);
+    }
+
     #[test]
     fn validate_finds_rings_missing_and_duplicate_ids() {
         let ok = [line("a", &["b", "c"]), line("b", &["c"]), line("c", &[])];
@@ -1952,7 +2234,11 @@ mod tests {
         let mut e = Eval {
             ev: &ev,
             extra: &Extra::default(),
+            root: &[],
             pool: HashMap::new(),
+            journal: Vec::new(),
+            branching: 0,
+            wanted: None,
             needs: Vec::new(),
             ready: Vec::new(),
             active: Vec::new(),
