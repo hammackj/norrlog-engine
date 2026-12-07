@@ -37,6 +37,128 @@ fn a_tick_keeps_other_characters_and_an_unreadable_file_is_left_alone() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// Two engines open on one settings directory each saved their own copy of
+/// a whole catalogue, so the second save discarded the first's edit.
+#[test]
+fn two_engines_on_one_settings_directory_keep_each_others_edits() {
+    let d = settings_dir("two-engines");
+    let mut a = engine().with_settings_dir(Some(d.clone()));
+    let mut b = engine().with_settings_dir(Some(d.clone()));
+    let player = || ActorMark {
+        role: norrlog_core::roster::Role::Player,
+        owner: None,
+        merc_type: None,
+    };
+    let task = |name: &str| TaskDef {
+        name: name.into(),
+        steps: Vec::new(),
+    };
+    let sky = |name: &str| {
+        let mut q = norrlog_core::skyquest::seed_quests().remove(0);
+        q.name = name.into();
+        q
+    };
+    use norrlog_core::class::Class;
+    a.set_buff_mark("Shield of Words", Some(BuffMark::Aura))
+        .unwrap();
+    b.set_buff_mark("Spirit of Wolf", Some(BuffMark::Permanent))
+        .unwrap();
+    a.set_actor_mark("Orrin", Some(player())).unwrap();
+    b.set_actor_mark("Mirela", Some(player())).unwrap();
+    a.set_actor_class("Orrin", Some(Class::Cleric)).unwrap();
+    b.set_actor_class("Mirela", Some(Class::Wizard)).unwrap();
+    a.define_task(task("Gnoll Cull")).unwrap();
+    b.define_task(task("Orc Cull")).unwrap();
+    a.define_sky_quest(sky("Garrow's Errand")).unwrap();
+    b.define_sky_quest(sky("Brennagh's Errand")).unwrap();
+    assert!(a.set_class_module("Rogue", false).unwrap());
+    assert!(b.set_class_module("Bard", false).unwrap());
+
+    let check = |e: &Engine, who: &str| {
+        let marks: Vec<String> = e.buff_marks().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(marks, ["shield of words", "spirit of wolf"], "{who}");
+        let actors: Vec<String> = e.actor_marks().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(actors, ["mirela", "orrin"], "{who}");
+        assert_eq!(e.actor_classes.get("orrin"), Some(&Class::Cleric), "{who}");
+        assert_eq!(e.actor_classes.get("mirela"), Some(&Class::Wizard), "{who}");
+        let tasks: Vec<String> = e
+            .quests
+            .task_tracker()
+            .definitions()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert!(tasks.contains(&"Gnoll Cull".to_string()), "{who}");
+        assert!(tasks.contains(&"Orc Cull".to_string()), "{who}");
+        let quests = e.quests.sky_tracker().definitions();
+        assert!(quests.iter().any(|q| q.name == "Garrow's Errand"), "{who}");
+        assert!(
+            quests.iter().any(|q| q.name == "Brennagh's Errand"),
+            "{who}"
+        );
+        assert!(e.class_modules_off.contains("Rogue"), "{who}");
+        assert!(e.class_modules_off.contains("Bard"), "{who}");
+    };
+    check(&engine().with_settings_dir(Some(d.clone())), "reloaded");
+    check(&b, "the engine that saved last");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// Run by [`processes_ticking_for_different_characters_keep_each_others`]
+/// in a process of its own: ticks lines for one character.
+#[test]
+#[ignore = "a child of another test"]
+fn tick_writer_child() {
+    let (Ok(dir), Ok(who)) = (
+        std::env::var("NORRLOG_TEST_TICK_DIR"),
+        std::env::var("NORRLOG_TEST_TICK_WHO"),
+    ) else {
+        return;
+    };
+    let e = Engine::new(who, SpellDb::empty()).with_settings_dir(Some(dir.into()));
+    for i in 0..TICKS_EACH {
+        e.set_questline_tick(&format!("line/{i}"), true).unwrap();
+    }
+}
+
+const TICKS_EACH: usize = 25;
+
+/// Engines in separate processes share `questline-ticks.json`: an update
+/// from one must not be lost to another's read-modify-write.
+#[test]
+fn processes_ticking_for_different_characters_keep_each_others() {
+    let d = settings_dir("tick-procs");
+    let who = ["Tharn", "Orrin", "Brennagh", "Mirela"];
+    let children: Vec<_> = who
+        .iter()
+        .map(|w| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "engine::tests::tick_writer_child",
+                    "--ignored",
+                    "--test-threads=1",
+                ])
+                .env("NORRLOG_TEST_TICK_DIR", &d)
+                .env("NORRLOG_TEST_TICK_WHO", w)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut c in children {
+        assert!(c.wait().unwrap().success());
+    }
+    let all: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        serde_json::from_str(&std::fs::read_to_string(d.join("questline-ticks.json")).unwrap())
+            .unwrap();
+    for w in who {
+        let n = all.get(&w.to_lowercase()).map_or(0, |t| t.len());
+        assert_eq!(n, TICKS_EACH, "{w}'s ticks");
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// Every fight summed from scratch: what the totals were before the
 /// settled sums, and what they must still equal.
 fn walked(e: &Engine) -> FightSums {

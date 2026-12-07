@@ -6,6 +6,14 @@
   bar reading carried over a level-up without marking it saved, and mark it
   once the save has gone through, so a failed save is tried again.
   `take_moved_xp_bar` is unchanged.
+- **Engines sharing a settings directory keep each other's edits.** Each
+  setter (`set_buff_mark`, `set_actor_mark`, `set_actor_class`,
+  `set_class_module`, `define_task`, `define_sky_quest`,
+  `set_questline_tick`) now applies its one change to the file as it
+  stands, holding a lock on a `.<file>.lock` beside it, and the engine then
+  takes up what the file holds. Before, each saved its whole in-memory
+  catalogue, so of two engines (or processes) editing different entries
+  the last to save discarded the other's.
 - **A deleted definition stays deleted after a restore.** `Engine::adopt`
   replaces the checkpoint's task and Sky catalogues with the ones loaded
   now, instead of only adding and replacing, so a definition removed (or a

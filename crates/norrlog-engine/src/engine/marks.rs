@@ -13,7 +13,24 @@ impl Engine {
     /// held.
     pub fn set_buff_mark(&mut self, name: &str, mark: Option<BuffMark>) -> anyhow::Result<()> {
         self.resolver.set_mark(name, mark);
-        self.save_marks()
+        let key = name.to_lowercase();
+        let saved = self.update_settings(
+            "buff-marks.json",
+            std::collections::BTreeMap::new,
+            |marks: &mut std::collections::BTreeMap<String, BuffMark>| match mark {
+                Some(m) => {
+                    marks.insert(key, m);
+                }
+                None => {
+                    marks.remove(&key);
+                }
+            },
+        )?;
+        // What the file holds now, other engines' edits included.
+        if let Some(marks) = saved {
+            self.replace_buff_marks(marks);
+        }
+        Ok(())
     }
 
     pub fn buff_marks(&self) -> Vec<(String, BuffMark)> {
@@ -26,12 +43,6 @@ impl Engine {
         // regenerate, so it goes to the config directory rather than beside
         // the rebuildable database. See [`Engine::with_settings_dir`].
         self.settings_file("buff-marks.json")
-    }
-
-    pub(super) fn save_marks(&self) -> anyhow::Result<()> {
-        let map: std::collections::BTreeMap<String, BuffMark> =
-            self.resolver.marks().into_iter().collect();
-        self.write_settings("buff-marks.json", &map)
     }
 
     pub(super) fn load_marks(&mut self) {
@@ -65,15 +76,20 @@ impl Engine {
         if key.is_empty() {
             return Ok(());
         }
-        match mark {
+        let edit = |marks: &mut std::collections::BTreeMap<String, ActorMark>| match mark {
             Some(m) => {
-                self.actor_marks.insert(key, m);
+                marks.insert(key, m);
             }
             None => {
-                self.actor_marks.remove(&key);
+                marks.remove(&key);
             }
+        };
+        (edit.clone())(&mut self.actor_marks);
+        let saved = self.update_settings("actor-marks.json", Default::default, edit)?;
+        if let Some(marks) = saved {
+            self.actor_marks = marks;
         }
-        self.save_actor_marks()
+        Ok(())
     }
 
     /// Say what class `name` is, or take it back with `None`. Saved at once
@@ -93,18 +109,29 @@ impl Engine {
         }
         match class {
             Some(c) => {
-                self.actor_classes.insert(key, c);
+                self.actor_classes.insert(key.clone(), c);
             }
             None => {
                 self.actor_classes.remove(&key);
             }
         }
-        let named: std::collections::BTreeMap<&str, &str> = self
-            .actor_classes
-            .iter()
-            .map(|(k, c)| (k.as_str(), c.name()))
-            .collect();
-        self.write_settings("actor-classes.json", &named)
+        // Saved by class name; a name this build does not know is kept.
+        let saved = self.update_settings(
+            "actor-classes.json",
+            Default::default,
+            |named: &mut std::collections::BTreeMap<String, String>| match class {
+                Some(c) => {
+                    named.insert(key, c.name().to_string());
+                }
+                None => {
+                    named.remove(&key);
+                }
+            },
+        )?;
+        if let Some(named) = saved {
+            self.actor_classes = classes_by_name(named);
+        }
+        Ok(())
     }
 
     pub(super) fn load_actor_classes(&mut self) {
@@ -115,12 +142,7 @@ impl Engine {
             return;
         };
         match serde_json::from_str::<std::collections::BTreeMap<String, String>>(&text) {
-            Ok(map) => {
-                self.actor_classes = map
-                    .into_iter()
-                    .filter_map(|(k, c)| Some((k, norrlog_core::class::parse_class_name(&c)?)))
-                    .collect();
-            }
+            Ok(map) => self.actor_classes = classes_by_name(map),
             Err(_) => eprintln!("[norrlogd] actor-classes.json is unreadable; ignoring it"),
         }
     }
@@ -156,10 +178,6 @@ impl Engine {
         self.settings_file("actor-marks.json")
     }
 
-    pub(super) fn save_actor_marks(&self) -> anyhow::Result<()> {
-        self.write_settings("actor-marks.json", &self.actor_marks)
-    }
-
     pub(super) fn load_actor_marks(&mut self) {
         let Some(path) = self.actor_marks_path() else {
             return;
@@ -172,4 +190,14 @@ impl Engine {
             Err(_) => eprintln!("[norrlogd] actor-marks.json is unreadable; ignoring it"),
         }
     }
+}
+
+/// `actor-classes.json` as read: the names this build knows as classes.
+fn classes_by_name(
+    named: std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, norrlog_core::class::Class> {
+    named
+        .into_iter()
+        .filter_map(|(k, c)| Some((k, norrlog_core::class::parse_class_name(&c)?)))
+        .collect()
 }

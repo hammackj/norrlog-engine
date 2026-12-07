@@ -865,6 +865,11 @@ impl Engine {
     /// Keep hand-made settings in `dir` (one JSON file each), loading
     /// whatever is there now. Without it they last only as long as the
     /// engine.
+    ///
+    /// Engines in one process or several can share `dir`: each edit is made
+    /// to the file as it stands, under a lock, and the editing engine then
+    /// takes up what the file holds, so no engine's save discards another's
+    /// edit.
     pub fn with_settings_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
         self.settings_dir = dir;
         self.load_marks();
@@ -881,17 +886,36 @@ impl Engine {
         self.settings_dir.as_ref().map(|d| d.join(name))
     }
 
-    /// Save `value` as the settings file `name`, atomically: on an error the
-    /// file keeps what it last held. Nothing to do without a settings
-    /// directory, where settings live in memory only.
-    fn write_settings<T: Serialize + ?Sized>(&self, name: &str, value: &T) -> anyhow::Result<()> {
-        use anyhow::Context as _;
+    /// Change the settings file `name` as it stands on disk now, under a
+    /// lock, and return what it holds afterwards; see
+    /// [`crate::settings::update`]. `None` without a settings directory,
+    /// where settings live in memory only. On an error the file keeps what
+    /// it last held.
+    fn update_settings<T>(
+        &self,
+        name: &str,
+        absent: impl FnOnce() -> T,
+        edit: impl FnOnce(&mut T),
+    ) -> anyhow::Result<Option<T>>
+    where
+        T: Serialize + serde::de::DeserializeOwned,
+    {
         let Some(path) = self.settings_file(name) else {
-            return Ok(());
+            return Ok(None);
         };
-        let json = serde_json::to_string_pretty(value)?;
-        crate::settings::write_atomic(&path, json.as_bytes())
-            .with_context(|| format!("saving {}", path.display()))
+        crate::settings::update(&path, absent, edit).map(Some)
+    }
+
+    /// Take the buff marks as `marks` says, clearing any it does not hold.
+    fn replace_buff_marks(&mut self, marks: std::collections::BTreeMap<String, BuffMark>) {
+        for (name, _) in self.resolver.marks() {
+            if !marks.contains_key(&name) {
+                self.resolver.set_mark(&name, None);
+            }
+        }
+        for (name, mark) in marks {
+            self.resolver.set_mark(&name, Some(mark));
+        }
     }
 
     /// Load the spell database from the game directory, if present.
@@ -935,16 +959,7 @@ impl Engine {
         self.alerts = fresh.alerts;
         self.log_missing = fresh.log_missing;
 
-        let now: std::collections::BTreeMap<String, BuffMark> =
-            fresh.resolver.marks().into_iter().collect();
-        for (name, _) in self.resolver.marks() {
-            if !now.contains_key(&name) {
-                self.resolver.set_mark(&name, None);
-            }
-        }
-        for (name, mark) in now {
-            self.resolver.set_mark(&name, Some(mark));
-        }
+        self.replace_buff_marks(fresh.resolver.marks().into_iter().collect());
         self.actor_marks = fresh.actor_marks;
         self.actor_classes = fresh.actor_classes;
         self.class_modules = fresh.class_modules;

@@ -59,8 +59,20 @@ impl Engine {
     /// holds until the engine is dropped, and the file keeps what it last
     /// held.
     pub fn define_sky_quest(&mut self, def: SkyQuestDef) -> anyhow::Result<()> {
-        self.quests.sky_tracker_mut().define(def);
-        self.save_sky_quests()
+        self.quests.sky_tracker_mut().define(def.clone());
+        // No file yet means the built-in table, as loading reads it.
+        let saved = self.update_settings(
+            "sky-quests.json",
+            norrlog_core::skyquest::seed_quests,
+            |defs: &mut Vec<SkyQuestDef>| match defs.iter_mut().find(|d| d.name == def.name) {
+                Some(d) => *d = def,
+                None => defs.push(def),
+            },
+        )?;
+        if let Some(defs) = saved {
+            self.quests.sky_tracker_mut().set_definitions(defs);
+        }
+        Ok(())
     }
 
     pub(super) fn sky_path(&self) -> Option<std::path::PathBuf> {
@@ -68,10 +80,6 @@ impl Engine {
         // regenerate, so it goes to the config directory rather than beside
         // the rebuildable database. See [`Engine::with_settings_dir`].
         self.settings_file("sky-quests.json")
-    }
-
-    pub(super) fn save_sky_quests(&self) -> anyhow::Result<()> {
-        self.write_settings("sky-quests.json", self.quests.sky_tracker().definitions())
     }
 
     pub(super) fn load_sky_quests(&mut self) {
@@ -145,17 +153,19 @@ impl Engine {
         }
         // Every character's ticks share the file: read, change and write it
         // as one step, and never over a file that could not be read.
-        let _one_at_a_time = crate::settings::SHARED_FILES
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut all = self.read_questline_ticks()?;
-        let mine = all.entry(self.player.to_lowercase()).or_default();
-        if on {
-            mine.insert(line.to_string());
-        } else {
-            mine.remove(line);
-        }
-        self.write_settings("questline-ticks.json", &all)
+        self.update_settings(
+            "questline-ticks.json",
+            Default::default,
+            |all: &mut std::collections::BTreeMap<String, std::collections::BTreeSet<String>>| {
+                let mine = all.entry(self.player.to_lowercase()).or_default();
+                if on {
+                    mine.insert(line.to_string());
+                } else {
+                    mine.remove(line);
+                }
+            },
+        )?;
+        Ok(())
     }
 
     /// Tasks and achievements, with what is still to do judged at
@@ -170,8 +180,24 @@ impl Engine {
     /// holds until the engine is dropped, and the file keeps what it last
     /// held.
     pub fn define_task(&mut self, def: TaskDef) -> anyhow::Result<()> {
-        self.quests.task_tracker_mut().define(def);
-        self.save_task_defs()
+        self.quests.task_tracker_mut().define(def.clone());
+        // No file yet means the seeded table, as loading reads it.
+        let saved = self.update_settings(
+            "tasks.json",
+            norrlog_core::task::seed_definitions,
+            |defs: &mut Vec<TaskDef>| {
+                let key = def.name.to_lowercase();
+                match defs.iter_mut().find(|d| d.name.to_lowercase() == key) {
+                    Some(d) => *d = def,
+                    None => defs.push(def),
+                }
+                defs.sort_by(|a, b| a.name.cmp(&b.name));
+            },
+        )?;
+        if let Some(defs) = saved {
+            self.quests.task_tracker_mut().set_definitions(defs);
+        }
+        Ok(())
     }
 
     /// Where hand-seeded task definitions live between runs.
@@ -184,10 +210,6 @@ impl Engine {
         // regenerate, so it goes to the config directory rather than beside
         // the rebuildable database. See [`Engine::with_settings_dir`].
         self.settings_file("tasks.json")
-    }
-
-    pub(super) fn save_task_defs(&self) -> anyhow::Result<()> {
-        self.write_settings("tasks.json", &self.quests.task_tracker().definitions())
     }
 
     pub(super) fn load_task_defs(&mut self) {

@@ -157,12 +157,22 @@ impl Engine {
             return Ok(false);
         };
         let name = m.class.name().to_string();
-        if enabled {
-            self.class_modules_off.remove(&name);
-        } else {
-            self.class_modules_off.insert(name);
+        let edit = move |off: &mut std::collections::BTreeSet<String>| {
+            if enabled {
+                off.remove(&name);
+            } else {
+                off.insert(name);
+            }
+        };
+        (edit.clone())(&mut self.class_modules_off);
+        let saved = self.update_settings(
+            "class-modules.json",
+            ClassModulesFile::default,
+            |file: &mut ClassModulesFile| edit(&mut file.off),
+        )?;
+        if let Some(file) = saved {
+            self.class_modules_off = file.off;
         }
-        self.save_class_modules_off()?;
         Ok(true)
     }
 
@@ -364,13 +374,6 @@ impl Engine {
         self.settings_file("class-modules.json")
     }
 
-    pub(super) fn save_class_modules_off(&self) -> anyhow::Result<()> {
-        self.write_settings(
-            "class-modules.json",
-            &serde_json::json!({ "off": self.class_modules_off }),
-        )
-    }
-
     pub(super) fn load_class_modules_off(&mut self) {
         let Some(path) = self.class_modules_path() else {
             return;
@@ -378,14 +381,16 @@ impl Engine {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return;
         };
-        #[derive(serde::Deserialize)]
-        struct Saved {
-            #[serde(default)]
-            off: std::collections::BTreeSet<String>,
-        }
-        match serde_json::from_str::<Saved>(&text) {
+        match serde_json::from_str::<ClassModulesFile>(&text) {
             Ok(s) => self.class_modules_off = s.off,
             Err(_) => eprintln!("[norrlogd] class-modules.json is unreadable; ignoring it"),
         }
     }
+}
+
+/// `class-modules.json`: the classes whose module is switched off.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ClassModulesFile {
+    #[serde(default)]
+    off: std::collections::BTreeSet<String>,
 }

@@ -21,10 +21,59 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// makes it unique across processes sharing the directory.
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// Serialises read-modify-write updates of a file several engines share
-/// (`questline-ticks.json` holds every character's ticks), so two updates
-/// in one process cannot drop each other's change.
-pub(crate) static SHARED_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Change the settings file at `path` as one step that no other update of
+/// it, from this process or another, can come between: read what the file
+/// holds now (`absent()` when there is no file yet), apply `edit`, and
+/// write the result back, all while holding a lock on a sibling lock file
+/// that the rename never replaces. Returns what was written.
+///
+/// Every engine sharing a settings directory edits the file as it stands,
+/// not its own copy from when it started, so one engine's save cannot
+/// discard another's. A file that is there but cannot be read or parsed is
+/// an error, and is left as it is.
+pub(crate) fn update<T>(
+    path: &Path,
+    absent: impl FnOnce() -> T,
+    edit: impl FnOnce(&mut T),
+) -> anyhow::Result<T>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    use anyhow::Context as _;
+    let _held = lock(path).with_context(|| format!("locking {}", path.display()))?;
+    let mut value =
+        match read_optional(path).with_context(|| format!("reading {}", path.display()))? {
+            None => absent(),
+            Some(t) => serde_json::from_str(&t).map_err(|e| {
+                anyhow::anyhow!("{} is not valid ({e}); it is left as it is", path.display())
+            })?,
+        };
+    edit(&mut value);
+    let json = serde_json::to_string_pretty(&value)?;
+    write_atomic(path, json.as_bytes()).with_context(|| format!("saving {}", path.display()))?;
+    Ok(value)
+}
+
+/// An exclusive lock for updating `path`, held until the file returned is
+/// dropped. Taken on `.<name>.lock` beside it rather than on the file
+/// itself, which each save replaces with a new one.
+fn lock(path: &Path) -> std::io::Result<std::fs::File> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let f = private_options()
+        .create(true)
+        .truncate(false)
+        .open(dir.join(format!(".{name}.lock")))?;
+    f.lock()?;
+    Ok(f)
+}
 
 /// Replace `path` with `bytes`, or leave it as it was and say why.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
