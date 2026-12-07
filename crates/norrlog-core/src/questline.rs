@@ -34,6 +34,24 @@
 //! Blade in the bags means its Sheet Metal, gem, mold and the rest are done
 //! without spending any of the pool on them. A tool comes back from the
 //! combine, so one Smithy Hammer ticks every line that names one.
+//!
+//! # Choosing between alternatives
+//!
+//! A line of alternatives (`any`) is done when one of them is, and only
+//! the one taken uses up what it is made of. When more than one is done,
+//! the one taken is the one leaving the shortest shopping list for the
+//! whole quest line: the fewest items still to get. On a tie, the first
+//! written, at the first point where two ways of choosing differ.
+//!
+//! A choice at one point can change which alternatives are done at a later
+//! one, so the shortest list is found by going through the quest line once
+//! per way of choosing. That is exponential in the points with a choice to
+//! make, so it is done only when there are at most sixteen ways. Past that,
+//! each point is chosen on its own by an estimate: the alternative whose
+//! items the rest of the quest line asks for least, counting every line as
+//! written. The estimate cannot see that a later line of alternatives is
+//! satisfied another way, so it can leave a longer list where alternatives
+//! share items with later lines.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -746,6 +764,14 @@ struct Eval<'a> {
     /// Another top one including it again does not ask for it again.
     once: Option<HashMap<String, String>>,
     limits: Limits,
+    /// Choices forced on alternatives, in the order the points with two or
+    /// more done are met: at the n-th such point, the `plan[n]`-th of the
+    /// ones done is taken. Past its end the estimate in
+    /// [`Self::alternatives`] chooses. Set by [`walk`]'s search.
+    plan: Vec<usize>,
+    /// At each point with two or more alternatives done, in the order met:
+    /// which of the ones done was taken, and how many there were.
+    choices: Vec<(usize, usize)>,
     /// Lines open on the way down from the top, and lines made so far.
     depth: usize,
     lines: usize,
@@ -855,10 +881,16 @@ impl Eval<'_> {
 
     /// Alternatives, `parts` of a node with `any`: each is gone through
     /// against what there is before any of them, and only the one taken
-    /// keeps what it used and what it adds to the shopping list. Of those
-    /// done, the one whose items the rest of the quest line wants least is
-    /// taken, the first on a tie; with none done, each stays listed and
-    /// what any of them counted toward itself stays set aside.
+    /// keeps what it used and what it adds to the shopping list. With none
+    /// done, each stays listed and what any of them counted toward itself
+    /// stays set aside; with one done, it is taken.
+    ///
+    /// With more than one done, [`Self::plan`] says which when it reaches
+    /// this far, and otherwise an estimate does: the one whose items the
+    /// rest of the quest line wants least, every line of it counted as
+    /// written, the first on a tie. The estimate looks no further than
+    /// this point, so it can be wrong where alternatives share items with
+    /// later lines; [`walk`] tries every choice when there are few.
     fn alternatives(
         &mut self,
         parts: &[Node],
@@ -904,41 +936,50 @@ impl Eval<'_> {
         let take = match done.as_slice() {
             [] => None,
             [one] => Some(*one),
-            _ if done.iter().all(|i| tried[*i].pool.is_empty()) => Some(done[0]),
             _ => {
-                // What the rest of the quest line asks for, and what would
-                // be short of it after each choice.
-                if self.wanted.is_none() {
-                    let mut all = HashMap::new();
-                    self.asked(self.root, quests, 0, &mut HashMap::new(), &mut all);
-                    self.wanted = Some(all);
-                }
-                let mut here = HashMap::new();
-                self.asked(parts, quests, 0, &mut HashMap::new(), &mut here);
-                let wanted = self.wanted.as_ref().unwrap();
-                let rest = |k: &str| Self::of(wanted, k).saturating_sub(Self::of(&here, k));
-                let mut keys: Vec<&String> = done
-                    .iter()
-                    .flat_map(|i| tried[*i].pool.iter().map(|(k, _)| k))
-                    .collect();
-                keys.sort();
-                keys.dedup();
-                let short = |t: &Tried| -> u64 {
-                    keys.iter()
-                        .map(|k| {
-                            let left = t
-                                .pool
-                                .iter()
-                                .find(|(x, _)| x == *k)
-                                .map(|(_, n)| *n)
-                                // Put back as it was, and as every
-                                // alternative found it.
-                                .unwrap_or_else(|| Self::of(&self.pool, k));
-                            rest(k).saturating_sub(left)
-                        })
-                        .fold(0u64, u64::saturating_add)
+                let at = match self.plan.get(self.choices.len()) {
+                    Some(forced) => (*forced).min(done.len() - 1),
+                    None if done.iter().all(|i| tried[*i].pool.is_empty()) => 0,
+                    None => {
+                        // What the rest of the quest line asks for, and what
+                        // would be short of it after each choice.
+                        if self.wanted.is_none() {
+                            let mut all = HashMap::new();
+                            self.asked(self.root, quests, 0, &mut HashMap::new(), &mut all);
+                            self.wanted = Some(all);
+                        }
+                        let mut here = HashMap::new();
+                        self.asked(parts, quests, 0, &mut HashMap::new(), &mut here);
+                        let wanted = self.wanted.as_ref().unwrap();
+                        let rest = |k: &str| Self::of(wanted, k).saturating_sub(Self::of(&here, k));
+                        let mut keys: Vec<&String> = done
+                            .iter()
+                            .flat_map(|i| tried[*i].pool.iter().map(|(k, _)| k))
+                            .collect();
+                        keys.sort();
+                        keys.dedup();
+                        let short = |t: &Tried| -> u64 {
+                            keys.iter()
+                                .map(|k| {
+                                    let left = t
+                                        .pool
+                                        .iter()
+                                        .find(|(x, _)| x == *k)
+                                        .map(|(_, n)| *n)
+                                        // Put back as it was, and as every
+                                        // alternative found it.
+                                        .unwrap_or_else(|| Self::of(&self.pool, k));
+                                    rest(k).saturating_sub(left)
+                                })
+                                .fold(0u64, u64::saturating_add)
+                        };
+                        (0..done.len())
+                            .min_by_key(|j| short(&tried[done[*j]]))
+                            .unwrap_or(0)
+                    }
                 };
-                done.iter().copied().min_by_key(|i| short(&tried[*i]))
+                self.choices.push((at, done.len()));
+                Some(done[at])
             }
         };
         match take {
@@ -1587,6 +1628,12 @@ pub fn needs_in(
 
 /// Evaluate a quest line against what the log and the bags say.
 ///
+/// Where more than one alternative of a line is done, the one taken is the
+/// one leaving the shortest shopping list (the first written on a tie),
+/// found by trying every way of choosing when there are at most sixteen,
+/// and estimated point by point when there are more. See
+/// [the module docs](self#choosing-between-alternatives).
+///
 /// Within [`Limits::DEFAULT`]: a line past them is shown as not evaluated
 /// rather than expanded. [`evaluate_within`] sets other limits and says
 /// when one was reached.
@@ -1655,8 +1702,51 @@ fn sum_needs(raw: impl IntoIterator<Item = Need>) -> Vec<Need> {
     needs
 }
 
+/// The most ways of choosing between alternatives done that [`walk`] tries
+/// in full. Each is a whole evaluation of the quest line, so the search
+/// costs at most this many times one; past it, the estimate in
+/// [`Eval::alternatives`] chooses alone. Sixteen covers four points of two
+/// alternatives done, or two of four, which is more than the shipped quest
+/// lines have at once.
+const EXACT_CHOICES: usize = 16;
+
+/// Items still to get, every row of the shopping list summed as reported.
+fn shortfall(needs: &[Need]) -> u64 {
+    sum_needs(needs.iter().cloned())
+        .iter()
+        .map(|n| u64::from(n.count))
+        .fold(0, u64::saturating_add)
+}
+
+/// Every plan that departs from `choices` first at or after point `from`:
+/// the choices made before that point, then another alternative there.
+fn other_plans(choices: &[(usize, usize)], from: usize, open: &mut Vec<Vec<usize>>) {
+    for (j, (taken, ways)) in choices.iter().enumerate().skip(from) {
+        for other in (0..*ways).filter(|a| a != taken) {
+            let mut plan: Vec<usize> = choices[..j].iter().map(|(t, _)| *t).collect();
+            plan.push(other);
+            open.push(plan);
+        }
+    }
+}
+
 /// Go through `q`, leaving what was found in the [`Eval`] and the lines
 /// under a heading standing for `q`.
+///
+/// # Choosing between alternatives done
+///
+/// Where more than one alternative is done, the one taken is the one that
+/// leaves the shortest shopping list for the whole quest line: the fewest
+/// items still to get, summed over its rows. On a tie the first written
+/// is taken, at the first point where two choices differ.
+///
+/// That is found exactly by going through the quest line once per way of
+/// choosing, when there are at most [`EXACT_CHOICES`] of them (a choice
+/// made at one point can change which alternatives are done at a later
+/// one, so the ways are counted as they are found). With more, or when a
+/// [`Limits`] was reached, the estimate in [`Eval::alternatives`] chooses
+/// at each point on its own, which can leave a longer list where
+/// alternatives share items with later lines.
 fn walk<'a>(
     q: &'a Questline,
     all: &[Questline],
@@ -1664,6 +1754,56 @@ fn walk<'a>(
     extra: &'a Extra,
     limits: Limits,
     once: bool,
+) -> (Eval<'a>, LineState) {
+    let first = walk_planned(q, all, ev, extra, limits, once, Vec::new());
+    let ways = first
+        .0
+        .choices
+        .iter()
+        .try_fold(1usize, |w, (_, n)| w.checked_mul(*n));
+    if first.0.over.is_some() || ways.is_none_or(|w| !(2..=EXACT_CHOICES).contains(&w)) {
+        return first;
+    }
+    let key = |e: &Eval| {
+        (
+            shortfall(&e.needs),
+            e.choices.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+        )
+    };
+    let mut best_key = key(&first.0);
+    let mut best = None;
+    let mut open = Vec::new();
+    other_plans(&first.0.choices, 0, &mut open);
+    let mut tried = 1;
+    while let Some(plan) = open.pop() {
+        tried += 1;
+        if tried > EXACT_CHOICES {
+            return first;
+        }
+        let from = plan.len();
+        let w = walk_planned(q, all, ev, extra, limits, once, plan);
+        other_plans(&w.0.choices, from, &mut open);
+        if w.0.over.is_none() {
+            let k = key(&w.0);
+            if k < best_key {
+                best_key = k;
+                best = Some(w);
+            }
+        }
+    }
+    best.unwrap_or(first)
+}
+
+/// [`walk`] once, the choices between alternatives done forced by `plan`
+/// as far as it goes (see [`Eval::plan`]).
+fn walk_planned<'a>(
+    q: &'a Questline,
+    all: &[Questline],
+    ev: &'a Evidence,
+    extra: &'a Extra,
+    limits: Limits,
+    once: bool,
+    plan: Vec<usize>,
 ) -> (Eval<'a>, LineState) {
     let mut e = Eval {
         ev,
@@ -1678,6 +1818,8 @@ fn walk<'a>(
         active: vec![q.id.clone()],
         once: once.then(HashMap::new),
         limits,
+        plan,
+        choices: Vec::new(),
         depth: 0,
         lines: 0,
         over: None,
@@ -2041,6 +2183,118 @@ mod tests {
         assert_eq!(items, ["Beryl", "Coral"]);
     }
 
+    /// Two alternatives done, and the first one written is not the one
+    /// that leaves the shortest list (#62). Holding one amber and one
+    /// beryl, "amber or beryl" comes first and "amber, or two beryl"
+    /// later. Taking the amber first leaves the later choice with neither
+    /// done, and both of its alternatives listed; taking the beryl leaves
+    /// the amber for it, and nothing to get. The estimate the evaluator
+    /// used alone before called the two choices even and took the first.
+    #[test]
+    fn of_alternatives_done_the_one_leaving_the_shortest_list_is_taken() {
+        let fixture = |first: &str, second: &str| {
+            q(&format!(
+                r#"{{ "id": "best", "name": "Best", "about": "", "source": "",
+                "parts": [
+                    {{ "title": "Now", "any": true, "parts": [
+                        {{ "item": "{first}", "get": "drop", "where": "Lavastorm" }},
+                        {{ "item": "{second}", "get": "drop", "where": "Lavastorm" }}
+                    ]}},
+                    {{ "title": "Later", "any": true, "parts": [
+                        {{ "item": "Amber", "get": "drop", "where": "Lavastorm" }},
+                        {{ "title": "Two beryl", "parts": [
+                            {{ "item": "Beryl", "get": "drop", "where": "Lavastorm" }},
+                            {{ "item": "Beryl", "get": "drop", "where": "Lavastorm" }}
+                        ]}}
+                    ]}}
+                ] }}"#
+            ))
+        };
+        let ev = holding(&["Amber", "Beryl"]);
+        for (a, b) in [("Amber", "Beryl"), ("Beryl", "Amber")] {
+            let r = evaluate(&fixture(a, b), &[], &ev, &Extra::default());
+            assert!(r.parts.iter().all(|p| p.done), "{a} first: {:?}", r.parts);
+            assert!(r.needs.is_empty(), "{a} first: {:?}", r.needs);
+        }
+        // The same choice when every quest line is gone through at once.
+        let all = [fixture("Amber", "Beryl")];
+        let here = needs_in(
+            &all,
+            crate::game::Game::EverQuestLegends,
+            &ev,
+            &Extra::default(),
+            "Lavastorm",
+        );
+        assert!(here.is_empty(), "{here:?}");
+        let here = needs_in(
+            &all,
+            crate::game::Game::EverQuestLegends,
+            &Evidence::default(),
+            &Extra::default(),
+            "Lavastorm",
+        );
+        assert!(!here.is_empty(), "the fixture's items are in the zone");
+    }
+
+    /// Past [`EXACT_CHOICES`] ways of choosing, the estimate chooses alone,
+    /// and the fixture above comes out as it did before #62: four more
+    /// points of two alternatives done make 32 ways.
+    #[test]
+    fn past_the_bound_the_estimate_chooses_alternatives() {
+        let pair = |a: &str, b: &str| {
+            format!(
+                r#"{{ "title": "{a} or {b}", "any": true, "parts": [
+                    {{ "item": "{a}", "get": "drop" }}, {{ "item": "{b}", "get": "drop" }}
+                ]}}"#
+            )
+        };
+        let extra = [
+            "Agate", "Basalt", "Chert", "Dolomite", "Flint", "Gneiss", "Jade", "Onyx",
+        ];
+        let more: Vec<String> = extra.chunks(2).map(|p| pair(p[0], p[1])).collect();
+        let fixture = q(&format!(
+            r#"{{ "id": "many", "name": "Many", "about": "", "source": "",
+            "parts": [
+                {}, {},
+                {{ "title": "Later", "any": true, "parts": [
+                    {{ "item": "Amber", "get": "drop" }},
+                    {{ "title": "Two beryl", "parts": [
+                        {{ "item": "Beryl", "get": "drop" }},
+                        {{ "item": "Beryl", "get": "drop" }}
+                    ]}}
+                ]}}
+            ] }}"#,
+            pair("Amber", "Beryl"),
+            more.join(",")
+        ));
+        let mut held = vec!["Amber", "Beryl"];
+        held.extend(extra);
+        let ev = holding(&held);
+        let r = evaluate(&fixture, &[], &ev, &Extra::default());
+        let mut items: Vec<_> = r.needs.iter().map(|n| (n.item.as_str(), n.count)).collect();
+        items.sort();
+        assert_eq!(items, [("Amber", 1), ("Beryl", 1)]);
+        // With three of the four extra points, sixteen ways in all (the
+        // bound), the search finds the empty list.
+        let fewer = q(&format!(
+            r#"{{ "id": "fewer", "name": "Fewer", "about": "", "source": "",
+            "parts": [
+                {}, {},
+                {{ "title": "Later", "any": true, "parts": [
+                    {{ "item": "Amber", "get": "drop" }},
+                    {{ "title": "Two beryl", "parts": [
+                        {{ "item": "Beryl", "get": "drop" }},
+                        {{ "item": "Beryl", "get": "drop" }}
+                    ]}}
+                ]}}
+            ] }}"#,
+            pair("Amber", "Beryl"),
+            more[..3].join(",")
+        ));
+        let r = evaluate(&fewer, &[], &ev, &Extra::default());
+        assert!(r.needs.is_empty(), "{:?}", r.needs);
+    }
+
     #[test]
     fn validate_finds_rings_missing_and_duplicate_ids() {
         let ok = [line("a", &["b", "c"]), line("b", &["c"]), line("c", &[])];
@@ -2296,6 +2550,8 @@ mod tests {
             active: Vec::new(),
             once: None,
             limits: Limits::DEFAULT,
+            plan: Vec::new(),
+            choices: Vec::new(),
             depth: 0,
             lines: 0,
             over: None,

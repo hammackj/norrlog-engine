@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Of several quest-line alternatives already done, the one leaving the
+  shortest shopping list is taken.** The evaluator chose between done
+  alternatives with an estimate made at each point on its own (the one
+  whose items the rest of the quest line asks for least, the first on a
+  tie), which could not see that a later line of alternatives would be
+  satisfied another way: holding one amber and one beryl, "amber or
+  beryl" followed by "amber, or two beryl" took the amber and listed both
+  later alternatives as still to get. When the alternatives done combine
+  in at most sixteen ways, every way is now tried and the one leaving the
+  fewest items to get is taken, the first written on a tie; with more,
+  the estimate still chooses. Zone lists (`needs_in`) choose the same way.
 - **Every class's level and evidence time can be read, declared or not.**
   The class-level report lists only classes the character has declared or
   has loaded now, so a class with evidence in the log outside both (a
