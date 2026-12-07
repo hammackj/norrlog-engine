@@ -56,6 +56,13 @@
   quest-line estimate of what is held (without an inventory dump, or since
   the last one) is worked out the same way, where it used to net every
   move before stopping at zero.
+- **Large quest item counts no longer overflow.** When several lines ask
+  for the same item from the same place, their counts are summed wide and
+  a `Need` row's `count` and `have` stay at `u32::MAX` when the total is
+  larger; a report's `leaves` totals do the same. Before, the sum
+  panicked in a debug build and wrapped to a small number in a release
+  one.
+
 - **The quest line budget holds after the depth limit.** `evaluate` and
   `evaluate_within` stop going through a quest line once `Limits::lines`
   lines are made, whichever limit was reached first. Before, a line cut

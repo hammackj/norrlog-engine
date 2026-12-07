@@ -639,9 +639,11 @@ pub struct LineState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Need {
     pub item: String,
-    /// Still to get.
+    /// Still to get. `u32::MAX` when the lines summed into this row ask for
+    /// more than that.
     pub count: u32,
-    /// Already got toward it, so a row can read "3 / 14".
+    /// Already got toward it, so a row can read "3 / 14". Held at
+    /// `u32::MAX` like `count`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub have: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -921,8 +923,8 @@ impl Eval<'_> {
                 });
             }
             let (d, t) = leaves(n.any, &s.parts);
-            s.leaves_done = d + s.done as u32;
-            s.leaves = t + 1;
+            s.leaves_done = d.saturating_add(s.done as u32);
+            s.leaves = t.saturating_add(1);
             return s;
         }
 
@@ -1127,7 +1129,8 @@ fn all_done(any: bool, parts: &[LineState]) -> bool {
 
 /// Lines done and lines in all, under a heading. Optional lines do not
 /// count unless they are all there is; of alternatives only the one furthest
-/// along counts, so seven trophy stages are one line, not seven.
+/// along counts, so seven trophy stages are one line, not seven. Held at
+/// `u32::MAX`: a heading's `need` counts as that many lines.
 fn leaves(any: bool, parts: &[LineState]) -> (u32, u32) {
     let needed = parts.iter().any(|p| !p.optional);
     let counted = parts.iter().filter(|p| !needed || !p.optional);
@@ -1140,7 +1143,9 @@ fn leaves(any: bool, parts: &[LineState]) -> (u32, u32) {
             })
             .unwrap_or((0, 0));
     }
-    counted.fold((0, 0), |(d, t), p| (d + p.leaves_done, t + p.leaves))
+    counted.fold((0u32, 0u32), |(d, t), p| {
+        (d.saturating_add(p.leaves_done), t.saturating_add(p.leaves))
+    })
 }
 
 /// A line's id piece: lowercase letters and digits, words joined by `-`.
@@ -1382,6 +1387,52 @@ pub fn evaluate_within(
     }
 }
 
+/// One row per item and source, summed, raw materials first. The sums are
+/// taken wide and held at `u32::MAX` when they do not fit a [`Need`].
+fn sum_needs(raw: impl IntoIterator<Item = Need>) -> Vec<Need> {
+    let mut rows: Vec<(Need, u64, u64)> = Vec::new();
+    for n in raw {
+        let (count, have) = (u64::from(n.count), u64::from(n.have));
+        match rows.iter_mut().find(|(m, _, _)| {
+            item_key(&m.item) == item_key(&n.item)
+                && (m.tool || n.tool || (m.get == n.get && m.zone == n.zone))
+        }) {
+            Some((m, c, h)) if m.tool || n.tool => {
+                m.tool = true;
+                *c = (*c).max(count);
+                *h = (*h).max(have);
+            }
+            Some((_, c, h)) => {
+                *c = c.saturating_add(count);
+                *h = h.saturating_add(have);
+            }
+            None => rows.push((n, count, have)),
+        }
+    }
+    let fit = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+    let mut needs: Vec<Need> = rows
+        .into_iter()
+        .map(|(mut m, c, h)| {
+            m.count = fit(c);
+            m.have = fit(h);
+            m
+        })
+        .collect();
+    let order = |g: &Option<String>| match g.as_deref() {
+        Some("buy") => 9,
+        None => 8,
+        _ => 0,
+    };
+    needs.sort_by(|a, b| {
+        order(&a.get)
+            .cmp(&order(&b.get))
+            .then_with(|| a.get.cmp(&b.get))
+            .then_with(|| a.zone.cmp(&b.zone))
+            .then_with(|| a.item.cmp(&b.item))
+    });
+    needs
+}
+
 fn evaluate_bounded(
     q: &Questline,
     all: &[Questline],
@@ -1405,37 +1456,7 @@ fn evaluate_bounded(
     e.parts(&q.parts, false, &q.id, false, all, &mut top);
     let (leaves_done, leaves) = leaves(false, &top.parts);
 
-    // One row per item and source, summed.
-    let mut needs: Vec<Need> = Vec::new();
-    for n in e.needs {
-        match needs.iter_mut().find(|m| {
-            item_key(&m.item) == item_key(&n.item)
-                && (m.tool || n.tool || (m.get == n.get && m.zone == n.zone))
-        }) {
-            Some(m) if m.tool || n.tool => {
-                m.tool = true;
-                m.count = m.count.max(n.count);
-                m.have = m.have.max(n.have);
-            }
-            Some(m) => {
-                m.count += n.count;
-                m.have += n.have;
-            }
-            None => needs.push(n),
-        }
-    }
-    let order = |g: &Option<String>| match g.as_deref() {
-        Some("buy") => 9,
-        None => 8,
-        _ => 0,
-    };
-    needs.sort_by(|a, b| {
-        order(&a.get)
-            .cmp(&order(&b.get))
-            .then_with(|| a.get.cmp(&b.get))
-            .then_with(|| a.zone.cmp(&b.zone))
-            .then_with(|| a.item.cmp(&b.item))
-    });
+    let needs = sum_needs(e.needs);
     let mut ready: Vec<Ready> = Vec::new();
     for r in e.ready {
         if !ready.iter().any(|x| x.item == r.item) {
@@ -1640,6 +1661,50 @@ mod tests {
         }
         // The lines within the budget, and the one marking where it ran out.
         assert_eq!(count(&r.parts), limits.lines + 1);
+    }
+
+    /// Two lines asking for the same item from the same place are one row,
+    /// summed: up to `u32::MAX` exactly, and held there past it rather than
+    /// overflowing.
+    #[test]
+    fn a_shopping_row_sums_to_u32_max_and_stops_there() {
+        let row = |second: u32| {
+            let q = q(&format!(
+                r#"{{ "id": "big", "name": "Big", "about": "", "source": "",
+                    "parts": [
+                        {{ "title": "One", "parts": [
+                            {{ "item": "Grain", "count": {}, "get": "forage", "where": "Field" }}
+                        ]}},
+                        {{ "title": "Two", "parts": [
+                            {{ "item": "Grain", "count": {second}, "get": "forage", "where": "Field" }}
+                        ]}}
+                    ] }}"#,
+                u32::MAX - 1
+            ));
+            let mut ev = Evidence {
+                keep_all: true,
+                ..Default::default()
+            };
+            ev.on_got(0, "Grain", 5);
+            let r = evaluate(&q, &[], &ev, &Extra::default());
+            assert_eq!(r.needs.len(), 1, "{:?}", r.needs);
+            (r.needs[0].count, r.needs[0].have)
+        };
+        assert_eq!(row(1), (u32::MAX - 5, 5));
+        assert_eq!(row(6), (u32::MAX, 5));
+        assert_eq!(row(u32::MAX), (u32::MAX, 5));
+
+        // "This many of the parts" is counted as that many lines: two
+        // headings each asking for `u32::MAX` hold the total there too.
+        let q = q(
+            r#"{ "id": "many", "name": "Many", "about": "", "source": "",
+            "parts": [
+                { "title": "One", "need": 4294967295, "parts": [{ "achievement": "A" }] },
+                { "title": "Two", "need": 4294967295, "parts": [{ "achievement": "B" }] }
+            ] }"#,
+        );
+        let r = evaluate(&q, &[], &Evidence::default(), &Extra::default());
+        assert_eq!((r.leaves_done, r.leaves), (0, u32::MAX));
     }
 
     #[test]
