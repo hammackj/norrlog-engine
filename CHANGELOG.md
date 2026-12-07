@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Coin and bestiary reports can say they cover only a load window.**
+  When a daemon follows a log from a window and has no stored history for
+  it yet, its all-time coin and its bestiary count only what the window
+  held, and nothing in `CoinReport` or `BestiaryReport` said so. Both now
+  have `partial`, true when the figures cover only the window; it is
+  false in JSON from daemons that predate it, and the engine's own
+  bestiary report leaves it false.
 - **Of several quest-line alternatives already done, the one leaving the
   shortest shopping list is taken.** The evaluator chose between done
   alternatives with an estimate made at each point on its own (the one

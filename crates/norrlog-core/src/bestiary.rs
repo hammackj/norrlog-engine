@@ -356,6 +356,14 @@ pub struct BestiaryReport {
     pub game: Game,
     /// Most-killed first.
     pub npcs: Vec<NpcProfile>,
+    /// True when the report covers only the window a log was loaded from,
+    /// not the whole log: a daemon following it from a window with no
+    /// stored history for it yet has counted only what the window held,
+    /// until catch-up has read the log in full. The engine's own report
+    /// covers what it read and leaves this false; a daemon merging it with
+    /// stored rows sets it. False from daemons that predate the flag.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// Accumulates creature profiles.
@@ -769,6 +777,7 @@ impl Bestiary {
         BestiaryReport {
             game: self.game,
             npcs,
+            partial: false,
         }
     }
 }

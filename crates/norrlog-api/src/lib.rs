@@ -350,6 +350,34 @@ pub struct ApiError {
 mod tests {
     use super::*;
 
+    /// A coin or bestiary report says when it covers only a load window
+    /// (hammackj/norrlog#63), and one from a daemon that predates the flag
+    /// reads as complete.
+    #[test]
+    fn a_partial_report_says_so_and_an_old_one_reads_complete() {
+        let coin = CoinReport {
+            partial: true,
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&coin).unwrap();
+        assert_eq!(v["partial"], true);
+        let mut old = v.clone();
+        old.as_object_mut().unwrap().remove("partial");
+        let back: CoinReport = serde_json::from_value(old).unwrap();
+        assert!(!back.partial);
+        assert_eq!(serde_json::from_value::<CoinReport>(v).unwrap(), coin);
+
+        let beasts = BestiaryReport {
+            partial: true,
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&beasts).unwrap();
+        assert_eq!(v["partial"], true);
+        let old = serde_json::json!({ "game": "everquest", "npcs": [] });
+        let back: BestiaryReport = serde_json::from_value(old).unwrap();
+        assert!(!back.partial);
+    }
+
     /// The tag is part of the contract: a client in another language reads
     /// `"type": "screenshot_taken"`, and a rename here would break it silently.
     #[test]
@@ -838,6 +866,13 @@ pub struct CoinReport {
     pub days: Vec<CoinDay>,
     /// The zones that paid best, most first.
     pub zones: Vec<CoinZone>,
+    /// True when [`Self::all_time`] (and [`Self::since`]) cover only the
+    /// window the log was loaded from, not the whole log: the daemon
+    /// followed it from a window and has no stored history for it yet, so
+    /// the figure is lower than the real total until catch-up has read the
+    /// log in full. False from daemons that predate the flag.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// Everything the log can say about one item.
