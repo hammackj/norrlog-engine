@@ -771,3 +771,40 @@ fn stored_sky_turn_ins_keep_the_newest_time() {
     // History knows less and older: the live count and time stand.
     assert_eq!(merged(0, at - 1000), (1, Some(at)));
 }
+
+/// A product made in Baking in one game and Brewing in the other: the
+/// export took the first recipe's skill, so a Legends log was told Baking
+/// whenever the classic recipe came first. Now it is the log's game's, in
+/// either order, and every recipe is still listed with its own tag.
+#[test]
+fn the_item_database_takes_the_skill_from_this_games_recipes() {
+    use norrlog_core::recipe::RecipeBook;
+    let classic = r#"{"product": "Fizzwick Ale", "skill": "Baking", "game": "everquest"}"#;
+    let legends = r#"{"product": "Fizzwick Ale", "skill": "Brewing", "game": "everquest-legends"}"#;
+    // Legends' own recipes disagree on this one, so it has no single skill.
+    let split = r#"{"product": "Odd Stew", "skill": "Baking", "game": "everquest-legends"},
+        {"product": "Odd Stew", "skill": "Brewing", "game": "everquest-legends"}"#;
+    for (first, second) in [(classic, legends), (legends, classic)] {
+        let book =
+            RecipeBook::parse(&format!(r#"{{"recipes": [{first}, {second}, {split}]}}"#)).unwrap();
+        for (game, want) in [
+            (Game::EverQuestLegends, Some("Brewing")),
+            (Game::EverQuest, Some("Baking")),
+            (Game::Unknown, None),
+        ] {
+            let e = Engine::with_game("Testchar".into(), SpellDb::empty(), game);
+            let db = e.item_database_from(&book, &book.for_game(game));
+            let item = |name: &str| {
+                db.items
+                    .iter()
+                    .find(|i| i.item == name)
+                    .unwrap_or_else(|| panic!("{name} missing"))
+                    .clone()
+            };
+            let ale = item("Fizzwick Ale");
+            assert_eq!(ale.skill.as_deref(), want, "{game:?}, {first}");
+            assert_eq!(ale.made_by.len(), 2, "both games' recipes are kept");
+            assert_eq!(item("Odd Stew").skill, None, "{game:?}");
+        }
+    }
+}

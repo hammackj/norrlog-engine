@@ -88,6 +88,13 @@
   memory it was meant to bound were not; the error returned is still the
   first limit reached. Included quest lines are also gone through in place
   rather than copied whole first.
+- **The item database gives an item the skill of this log's game.** When
+  no combine in the log showed an item's tradeskill, `Engine::item_database`
+  took the skill of the first recipe listed for it, which could be the
+  other game's (a Legends log told Baking for something Legends makes in
+  Brewing) or one of several recipes that disagree. It now takes the one
+  tradeskill this game's recipes agree on, and leaves the item without a
+  skill when they do not. `made_by` still lists every game's recipes.
 - **A garbled experience figure is not a gain.** A line such as
   `You gain experience! (1.2.3%)` was read as a 0% gain, which marked the
   last kill as paid, and a figure too long for a float was read as

@@ -279,8 +279,24 @@ impl Engine {
     /// it goes into, what drops it, what it sells for — with the observed
     /// parts kept apart from the curated ones, so a reader can always tell a
     /// recipe someone typed in from a drop this character actually saw.
+    ///
+    /// An item's `skill` is what this character's combines showed, else the
+    /// one tradeskill this log's game makes it in by the book; a product
+    /// the game's recipes disagree on is left without one. `made_by` keeps
+    /// every game's recipes, each with its own tag.
     pub fn item_database(&self) -> ItemDatabase {
-        let book = norrlog_core::recipe::RecipeBook::embedded();
+        use norrlog_core::recipe::RecipeBook;
+        let game = self.combat.drop_tracker().game();
+        self.item_database_from(RecipeBook::embedded(), RecipeBook::embedded_for(game))
+    }
+
+    /// [`Engine::item_database`] from `book`, with `scoped` (`book` narrowed
+    /// to this log's game) answering for the skill.
+    pub(crate) fn item_database_from(
+        &self,
+        book: &norrlog_core::recipe::RecipeBook,
+        scoped: &norrlog_core::recipe::RecipeBook,
+    ) -> ItemDatabase {
         let trades = self.trades.report();
         let drops = self.combat.drop_tracker().report();
 
@@ -338,8 +354,10 @@ impl Engine {
 
         let mut items: Vec<ItemEntry> = items.into_values().collect();
         for e in &mut items {
+            // Not the first recipe's: that may be the other game's, or one
+            // of several this game's recipes disagree on.
             if e.skill.is_none() {
-                e.skill = e.made_by.first().map(|r| r.skill.clone());
+                e.skill = scoped.skill_for(&e.item).map(str::to_string);
             }
             e.used_in.sort();
         }
