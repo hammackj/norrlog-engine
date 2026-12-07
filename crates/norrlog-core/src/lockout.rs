@@ -17,6 +17,7 @@
 //! Nagafen's Lair - Solo 4 (Refined)  -> difficulty 4
 //! ```
 
+use crate::parser::days_from_civil;
 use serde::{Deserialize, Serialize};
 
 /// Difficulty tiers, 0 (base) through 4.
@@ -260,18 +261,7 @@ fn days_since_epoch(ts: i64) -> i64 {
     ts.div_euclid(DAY)
 }
 
-/// Days since the epoch for a civil date (Howard Hinnant's algorithm).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// The civil date of a day since the epoch.
+/// Inverse of [`days_from_civil`].
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
