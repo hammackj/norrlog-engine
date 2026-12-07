@@ -72,7 +72,8 @@ pub struct SkyQuestDef {
 }
 
 impl SkyQuestDef {
-    /// Everything the turn-in consumes: the rune plus the drops.
+    /// Everything the turn-in consumes: the rune plus the drops. An item
+    /// can be listed more than once, and is then wanted that many times.
     fn required(&self) -> Vec<SkyItem> {
         let mut v = vec![SkyItem {
             name: self.rune.clone(),
@@ -80,6 +81,15 @@ impl SkyQuestDef {
         }];
         v.extend(self.items.iter().cloned());
         v
+    }
+
+    /// How many of each item (by [`item_key`]) the turn-in consumes.
+    fn required_counts(&self) -> HashMap<String, u64> {
+        let mut n = HashMap::new();
+        for i in self.required() {
+            *n.entry(item_key(&i.name)).or_insert(0u64) += 1;
+        }
+        n
     }
 }
 
@@ -106,6 +116,9 @@ pub struct SkyItemProgress {
     /// hand-in of something looted before it began, and that must not
     /// cancel a copy looted afterwards.
     pub held: u32,
+    /// One of what you hold is there for this row. An item the quest lists
+    /// twice needs two held for both rows to have it: the rows share
+    /// [`Self::held`], taking one each in order.
     pub have: bool,
 }
 
@@ -491,13 +504,19 @@ impl SkyTracker {
             add(self.turned_in.entry(item.clone()).or_insert(0), *qty);
         }
 
-        let names: std::collections::BTreeSet<&str> =
-            offered.iter().map(|(i, _)| i.as_str()).collect();
+        // What was handed over, summed per item across stacks and offers:
+        // a quest listing an item twice needs two of it, whether they came
+        // as one stack of two or as two offers.
+        let mut given: HashMap<&str, u64> = HashMap::new();
+        for (item, qty) in &offered {
+            let n = given.entry(item.as_str()).or_insert(0);
+            *n = n.saturating_add(*qty);
+        }
         let matched = self.defs.iter().find(|d| {
             d.giver.eq_ignore_ascii_case(npc)
-                && d.required()
+                && d.required_counts()
                     .iter()
-                    .all(|i| names.contains(item_key(&i.name).as_str()))
+                    .all(|(k, want)| given.get(k.as_str()).copied().unwrap_or(0) >= *want)
         });
         if let Some(d) = matched {
             let name = d.name.clone();
@@ -570,6 +589,9 @@ impl SkyTracker {
             .defs
             .iter()
             .map(|d| {
+                // What is held, handed out to the rows in order: an item
+                // listed twice takes two, so one held cannot fill both.
+                let mut left: HashMap<String, u32> = HashMap::new();
                 let items: Vec<SkyItemProgress> = d
                     .required()
                     .into_iter()
@@ -578,6 +600,9 @@ impl SkyTracker {
                         let looted = *self.looted.get(&key).unwrap_or(&0);
                         let turned_in = *self.turned_in.get(&key).unwrap_or(&0);
                         let held = self.held_of(&key);
+                        let spare = left.entry(key).or_insert(held);
+                        let have = *spare > 0;
+                        *spare = spare.saturating_sub(1);
                         SkyItemProgress {
                             island: i.source.as_deref().and_then(island_of).map(str::to_string),
                             name: i.name,
@@ -585,7 +610,7 @@ impl SkyTracker {
                             looted,
                             turned_in,
                             held,
-                            have: held > 0,
+                            have,
                         }
                     })
                     .collect();
@@ -1276,6 +1301,85 @@ mod tests {
         let old: SkyTurnIn =
             serde_json::from_str(r#"{"quest":"Druid Test of Nature","at":3000}"#).unwrap();
         assert_eq!(old, at(0));
+    }
+
+    /// A quest of the player's own listing one item twice.
+    fn two_gem_quest() -> SkyQuestDef {
+        SkyQuestDef {
+            name: "Druid Test of Twins".into(),
+            class: "Druid".into(),
+            giver: "Strandar Pinemist".into(),
+            phrase: "twins".into(),
+            rune: "Wind Rune Izah".into(),
+            items: vec![
+                SkyItem {
+                    name: "Storm Sky Opal".into(),
+                    source: None,
+                },
+                SkyItem {
+                    name: "Storm Sky Opal".into(),
+                    source: None,
+                },
+            ],
+            reward: "Something Paired".into(),
+        }
+    }
+
+    fn twins(t: &SkyTracker) -> SkyQuestProgress {
+        t.report(&[])
+            .quests
+            .into_iter()
+            .find(|q| q.name == "Druid Test of Twins")
+            .unwrap()
+    }
+
+    /// An item listed twice needs two held for the quest to be ready.
+    #[test]
+    fn an_item_listed_twice_needs_two_held() {
+        let mut t = SkyTracker::new();
+        t.define(two_gem_quest());
+        t.on_loot("Wind Rune Izah", 1);
+        t.on_loot("Storm Sky Opal", 1);
+        let q = twins(&t);
+        assert_eq!(
+            q.items.iter().map(|i| i.have).collect::<Vec<_>>(),
+            [true, true, false],
+            "one opal fills one row"
+        );
+        assert_eq!((q.have_count, q.need_count, q.complete), (2, 1, false));
+
+        t.on_loot("Storm Sky Opal", 1);
+        assert!(twins(&t).complete, "a second opal fills the second row");
+    }
+
+    /// A turn-in of a quest listing an item twice completes only with two
+    /// of it handed over, in one stack or in separate offers.
+    #[test]
+    fn an_item_listed_twice_must_be_handed_over_twice() {
+        // One copy short.
+        let mut t = SkyTracker::new();
+        t.define(two_gem_quest());
+        t.on_offer("Strandar Pinemist", "Wind Rune Izah", 1);
+        t.on_offer("Strandar Pinemist", "Storm Sky Opal", 1);
+        t.on_trade_complete(1000, "Strandar Pinemist");
+        assert_eq!(twins(&t).completed, 0, "one opal is not two");
+
+        // Enough in one stack.
+        let mut t = SkyTracker::new();
+        t.define(two_gem_quest());
+        t.on_offer("Strandar Pinemist", "Wind Rune Izah", 1);
+        t.on_offer("Strandar Pinemist", "Storm Sky Opal", 2);
+        t.on_trade_complete(1000, "Strandar Pinemist");
+        assert_eq!(twins(&t).completed, 1, "a stack of two");
+
+        // Enough in separate offers, one of them graded.
+        let mut t = SkyTracker::new();
+        t.define(two_gem_quest());
+        t.on_offer("Strandar Pinemist", "Storm Sky Opal", 1);
+        t.on_offer("Strandar Pinemist", "Wind Rune Izah", 1);
+        t.on_offer("Strandar Pinemist", "Storm Sky Opal +1", 1);
+        t.on_trade_complete(1000, "Strandar Pinemist");
+        assert_eq!(twins(&t).completed, 1, "two offers of one");
     }
 
     /// A trade backed out of must not consume anything.

@@ -24,6 +24,14 @@
   next edit of that file, over what the file then holds; for an entry the
   engine changed its edit wins, and every other entry keeps what the file
   holds. `Engine::with_settings_dir` documents the rule.
+- **A Sky quest that lists an item twice needs two of it.** A quest
+  definition can name the same item more than once. Before, every row
+  for it was checked against the same held count, so one copy marked all
+  of them held and the quest ready, and a turn-in with one copy recorded
+  a completion. Readiness now hands what is held out to the rows in turn,
+  and a turn-in completes the quest only when the quantities handed over,
+  summed across stacks and offers, cover every row.
+
 - **Sky turn-ins in the same second are kept apart, and the newest
   turn-in time no longer goes backwards.** `SkyTracker::turn_in_log`,
   `QuestCollector::turn_in_log` and `Engine::sky_turn_ins` now return
