@@ -40,6 +40,7 @@
 //! measure, and a "rewards received" tally could only ever read zero and imply
 //! the reward never came.
 
+use crate::event::LootDisposition;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -91,11 +92,12 @@ pub struct SkyItemProgress {
     /// islands the same way — the note is free text and does not always spell
     /// the code out.
     pub island: Option<String>,
-    /// Times this item has been looted in the log.
+    /// Times this item has been looted in the log, whatever became of it.
     pub looted: u32,
     /// Times it has been handed to an NPC.
     pub turned_in: u32,
-    /// Looted minus handed in — what you should actually be holding.
+    /// Looted minus handed in, sold or transmuted on pickup — what you
+    /// should actually be holding.
     pub held: u32,
     pub have: bool,
 }
@@ -224,6 +226,10 @@ pub struct SkyTracker {
     said: HashMap<String, i64>,
     /// Lowercased item name to how many have been handed over.
     turned_in: HashMap<String, u32>,
+    /// Lowercased item name to how many were looted and never reached your
+    /// bags: auto-sold, or transmuted into something else on pickup.
+    #[serde(default)]
+    gone: HashMap<String, u32>,
     /// Offers awaiting the line that closes the trade.
     pending_offers: Vec<(String, u64)>,
     /// Who [`Self::pending_offers`] were made to, lowercased. One trade
@@ -298,6 +304,38 @@ impl SkyTracker {
     /// Note an item entering your inventory.
     pub fn on_loot(&mut self, item: &str, quantity: u64) {
         *self.looted.entry(item_key(item)).or_insert(0) += quantity.max(1) as u32;
+    }
+
+    /// Note an item looted, and what became of it on pickup.
+    ///
+    /// Every disposition is evidence the item dropped and was yours, so all
+    /// of them count as looted. Only what is still yours counts as held:
+    ///
+    /// - kept: held.
+    /// - stored (a depot, a hoard): held. It is still yours and can be taken
+    ///   out again, which the log would never show.
+    /// - sold: not held.
+    /// - transmuted: the item looted is not held, the one it became is — one
+    ///   of it, as the client does not say how many. When the two share a
+    ///   name (a graded item becoming its grade) it is one item looted.
+    pub fn on_looted(&mut self, item: &str, quantity: u64, disposition: &LootDisposition) {
+        let n = quantity.max(1);
+        match disposition {
+            LootDisposition::Kept | LootDisposition::Stored { .. } => self.on_loot(item, n),
+            LootDisposition::Sold(_) => self.on_loot_gone(item, n),
+            LootDisposition::Transmuted { into } if item_key(into) == item_key(item) => {
+                self.on_loot(item, 1)
+            }
+            LootDisposition::Transmuted { into } => {
+                self.on_loot_gone(item, n);
+                self.on_loot(into, 1);
+            }
+        }
+    }
+
+    fn on_loot_gone(&mut self, item: &str, n: u64) {
+        self.on_loot(item, n);
+        *self.gone.entry(item_key(item)).or_insert(0) += n as u32;
     }
 
     /// Note an item offered to an NPC.
@@ -432,7 +470,8 @@ impl SkyTracker {
                         let key = item_key(&i.name);
                         let looted = *self.looted.get(&key).unwrap_or(&0);
                         let turned_in = *self.turned_in.get(&key).unwrap_or(&0);
-                        let held = looted.saturating_sub(turned_in);
+                        let gone = *self.gone.get(&key).unwrap_or(&0);
+                        let held = looted.saturating_sub(turned_in).saturating_sub(gone);
                         SkyItemProgress {
                             island: i.source.as_deref().and_then(island_of).map(str::to_string),
                             name: i.name,

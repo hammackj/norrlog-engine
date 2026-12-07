@@ -2143,9 +2143,14 @@ impl Observer for QuestCollector {
                 self.tasks.on_achievement(at, name);
                 self.lines.on_achievement(name);
             }
-            Event::Loot { item, quantity, .. } => {
-                self.sky.on_loot(item, *quantity);
-                self.lines.on_got(at, item, *quantity);
+            Event::Loot {
+                item,
+                quantity,
+                disposition,
+                ..
+            } => {
+                self.sky.on_looted(item, *quantity, disposition);
+                self.lines.on_looted(at, item, *quantity, disposition);
             }
             Event::TradeOffer {
                 item,

@@ -37,6 +37,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::event::LootDisposition;
 use serde::{Deserialize, Serialize};
 
 fn one() -> u32 {
@@ -411,6 +412,35 @@ impl Evidence {
         if let Some(k) = self.moved(at, item, n as i64) {
             *self.got.entry(k).or_default() += n;
         }
+    }
+
+    /// An item looted, and what became of it on pickup.
+    ///
+    /// Every disposition counts in [`Self::got`]: the item was yours, which
+    /// is what a reward step asks. Only what is still yours counts in
+    /// [`Self::moves`]: kept and stored items (a depot or hoard can be
+    /// emptied again), not sold ones. A transmuted item is replaced by one
+    /// of what it became, the client not saying how many; when the two share
+    /// a name it is one item got.
+    pub fn on_looted(&mut self, at: i64, item: &str, n: u64, disposition: &LootDisposition) {
+        let n = n.max(1);
+        match disposition {
+            LootDisposition::Kept | LootDisposition::Stored { .. } => self.on_got(at, item, n),
+            LootDisposition::Sold(_) => self.on_got_gone(at, item, n),
+            LootDisposition::Transmuted { into } if item_key(into) == item_key(item) => {
+                self.on_got(at, item, 1)
+            }
+            LootDisposition::Transmuted { into } => {
+                self.on_got_gone(at, item, n);
+                self.on_got(at, into, 1);
+            }
+        }
+    }
+
+    /// Got, and out of the bags again at once.
+    fn on_got_gone(&mut self, at: i64, item: &str, n: u64) {
+        self.on_got(at, item, n);
+        self.moved(at, item, -(n as i64));
     }
 
     /// A combine made it. A combine also hands back its tools with the same
@@ -1523,6 +1553,39 @@ mod tests {
         ev.clear_offers();
         ev.on_trade_complete(1, "Mirela");
         assert_eq!(ev.gave.get("earring of the solstice"), None);
+    }
+
+    /// A drop sold or transmuted on pickup was got, but is not in the bags.
+    #[test]
+    fn a_drop_sold_on_pickup_is_got_but_not_held() {
+        use crate::event::{Coin, LootDisposition as D};
+        let mut ev = Evidence {
+            keep_all: true,
+            ..Default::default()
+        };
+        let net = |ev: &Evidence, k: &str| ev.moves[k].iter().map(|(_, d)| d).sum::<i64>();
+        ev.on_looted(0, "Celestial Essence", 2, &D::Kept);
+        ev.on_looted(1, "Celestial Essence", 1, &D::Sold(Coin::default()));
+        ev.on_looted(
+            2,
+            "Celestial Essence",
+            1,
+            &D::Stored {
+                destination: "tradeskill depot".into(),
+            },
+        );
+        ev.on_looted(
+            3,
+            "Celestial Essence",
+            1,
+            &D::Transmuted {
+                into: "Earring of the Solstice".into(),
+            },
+        );
+        assert_eq!(ev.got["celestial essence"], 5);
+        assert_eq!(net(&ev, "celestial essence"), 3, "kept 2 and stored 1");
+        assert_eq!(ev.got["earring of the solstice"], 1);
+        assert_eq!(net(&ev, "earring of the solstice"), 1);
     }
 
     #[test]

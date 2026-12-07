@@ -3359,3 +3359,46 @@ fn a_zone_change_drops_pending_offers() {
         vec!["Storm Sky Opal".to_string()]
     );
 }
+
+/// What happened to a drop on pickup decides whether it is held: kept and
+/// stored are, auto-sold is not, and a transmuted one is replaced by what it
+/// became.
+#[test]
+fn a_drop_sold_or_transmuted_on_pickup_is_not_held() {
+    let held = |lines: &[&str]| {
+        let mut e = engine();
+        for l in lines {
+            e.push_line(l);
+        }
+        let r = e.sky_report();
+        let item = |name: &str| {
+            r.quests
+                .iter()
+                .flat_map(|q| q.items.iter())
+                .find(|i| i.name == name)
+                .map(|i| (i.looted, i.held))
+                .unwrap()
+        };
+        (item("Storm Sky Opal"), item("Wind Rune Izah"))
+    };
+    assert_eq!(
+        held(&["[Tue Jul 28 14:00:00 2026] --You have looted a Storm Sky Opal from a sky wyvern's corpse.--"]),
+        ((1, 1), (0, 0)),
+        "kept"
+    );
+    assert_eq!(
+        held(&["[Tue Jul 28 14:00:00 2026] You looted a Storm Sky Opal from a sky wyvern's corpse and sold it for 2 silver."]),
+        ((1, 0), (0, 0)),
+        "sold"
+    );
+    assert_eq!(
+        held(&["[Tue Jul 28 14:00:00 2026] You looted a Storm Sky Opal from a sky wyvern's corpse and stored it in your Dragon Hoard."]),
+        ((1, 1), (0, 0)),
+        "stored"
+    );
+    assert_eq!(
+        held(&["[Tue Jul 28 14:00:00 2026] You looted a Storm Sky Opal from a sky wyvern's corpse to create a Wind Rune Izah"]),
+        ((1, 0), (1, 1)),
+        "transmuted"
+    );
+}

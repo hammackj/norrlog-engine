@@ -35,6 +35,12 @@
 - **Settings files are private.** On Unix every settings file is written
   owner-only (0600), whatever the umask; before, the atomic save replaced
   a 0600 file with one the umask opened to everyone (0644).
+- **A drop sold or transmuted on pickup is not held.** The Sky report and
+  the quest-line evidence used to count every looted item as in the bags.
+  Now an auto-sold drop is looted but not held, a stored one (depot, hoard)
+  is held, and a transmuted one is replaced by one of what it became.
+  New: `SkyTracker::on_looted` and `questline::Evidence::on_looted`, which
+  take the `LootDisposition`.
 - **A trade backed out of stays out of the next one.** Pending offers now
   carry their recipient: an offer to another NPC, a zone change or a login
   drops the ones still waiting, and a completed trade takes only what was
