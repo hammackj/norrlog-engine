@@ -260,11 +260,113 @@ fn days_since_epoch(ts: i64) -> i64 {
     ts.div_euclid(DAY)
 }
 
+/// Days since the epoch for a civil date (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The civil date of a day since the epoch.
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (
+        if m <= 2 {
+            yoe + era * 400 + 1
+        } else {
+            yoe + era * 400
+        },
+        m,
+        d,
+    )
+}
+
 /// ISO weekday, 1 = Monday through 7 = Sunday.
 ///
 /// 1970-01-01 was a Thursday, so day 0 is weekday 4.
 fn weekday(ts: i64) -> u8 {
     (days_since_epoch(ts) + 3).rem_euclid(7) as u8 + 1
+}
+
+/// The reset as the server keeps it: 11:00 US Eastern, which is the 10:00
+/// the player's (US Central) clock showed in [`RESET_HOUR`]'s readings.
+/// One instant for everyone, wherever their clock is.
+pub const RESET_EASTERN_HOUR: i64 = 11;
+
+/// Whether US daylight saving is in force on the civil date `day` (days
+/// since the epoch): from the second Sunday in March to the first Sunday
+/// in November. The switch is at 02:00, long before the reset, so the date
+/// decides it for the reset's purposes.
+fn us_dst(day: i64) -> bool {
+    let (y, m, d) = civil_from_days(day);
+    // Day of month of the n-th Sunday of month `mo`.
+    let nth_sunday = |mo: i64, n: i64| {
+        let first = days_from_civil(y, mo, 1);
+        let wd = weekday(first * DAY) as i64; // 1 = Monday .. 7 = Sunday
+        1 + (7 - wd).rem_euclid(7) + 7 * (n - 1)
+    };
+    match m {
+        4..=10 => true,
+        3 => d >= nth_sunday(3, 2),
+        11 => d < nth_sunday(11, 1),
+        _ => false,
+    }
+}
+
+/// The server's reset instant on the Eastern civil date `day`, in UTC.
+fn eastern_reset_utc(day: i64) -> i64 {
+    let eastern = if us_dst(day) { -4 * 3600 } else { -5 * 3600 };
+    day * DAY + RESET_EASTERN_HOUR * 3600 - eastern
+}
+
+/// Start of the daily lockout period containing `now`, a log timestamp,
+/// for a player whose clock is `utc_offset` seconds ahead of UTC.
+///
+/// The log has no zone, so where the reset falls on its clock depends on
+/// whose clock it is. With the offset known (the engine measures it from
+/// the first live line) the server's single reset instant is placed on
+/// this player's clock. Without it, the reset is taken as [`RESET_HOUR`]
+/// on the log's clock, which is right for a US Central player and off by
+/// whole hours elsewhere.
+pub fn day_start_at(now: i64, utc_offset: Option<i64>) -> i64 {
+    let Some(off) = utc_offset else {
+        return day_start(now);
+    };
+    let utc = now - off;
+    // The latest reset at or before now: one of the resets on the Eastern
+    // dates around it.
+    let day = utc.div_euclid(DAY);
+    let reset = (day - 2..=day + 1)
+        .map(eastern_reset_utc)
+        .filter(|&r| r <= utc)
+        .max()
+        .expect("a reset falls within any two days");
+    reset + off
+}
+
+/// [`week_start`] for a player `utc_offset` seconds ahead of UTC; see
+/// [`day_start_at`].
+pub fn week_start_at(now: i64, utc_offset: Option<i64>) -> i64 {
+    let Some(off) = utc_offset else {
+        return week_start(now);
+    };
+    let today = day_start_at(now, Some(off));
+    // The weekday of the Eastern date the reset fell on.
+    let eastern_day = (today - off).div_euclid(DAY);
+    let wd = weekday(eastern_day * DAY) as i64;
+    let back = (wd - WEEKLY_RESET_WEEKDAY as i64).rem_euclid(7);
+    eastern_reset_utc(eastern_day - back) + off
 }
 
 /// Start of the daily lockout period containing `now`.
@@ -297,9 +399,18 @@ pub struct LockoutTracker {
     /// Void tasks completed, as (when, boss). The completion lands on the same
     /// second as the reward, which is what ties a grant to a boss.
     void_done: Vec<(i64, String)>,
+    /// The player's clock against UTC, once measured; see [`day_start_at`].
+    #[serde(skip)]
+    utc_offset: Option<i64>,
 }
 
 impl LockoutTracker {
+    /// The player's clock is `offset` seconds ahead of UTC (rounded to the
+    /// quarter hour), so resets can be placed on it. See [`day_start_at`].
+    pub fn set_utc_offset(&mut self, offset: Option<i64>) {
+        self.utc_offset = offset;
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -385,8 +496,8 @@ impl LockoutTracker {
 
     /// Build the lockout grid as of `now`.
     pub fn report(&self, now: i64) -> LockoutReport {
-        let ws = week_start(now);
-        let ds = day_start(now);
+        let ws = week_start_at(now, self.utc_offset);
+        let ds = day_start_at(now, self.utc_offset);
         let bosses: Vec<String> = TRACKED_BOSSES.iter().map(|(n, _)| n.to_string()).collect();
 
         let mut cells = Vec::new();
@@ -920,5 +1031,69 @@ mod tests {
         );
         assert_eq!(canonical_boss("phinigel"), Some("Phinigel Autropos"));
         assert_eq!(canonical_boss("Phinigel Autropos pet"), None);
+    }
+
+    /// 2026-08-18 (a Tuesday, daylight saving) and 2026-12-01 (a Tuesday,
+    /// standard time), midnight UTC.
+    const AUG_18: i64 = 1_787_011_200;
+    const DEC_1: i64 = 1_796_083_200;
+
+    #[test]
+    fn the_test_dates_are_what_they_say() {
+        assert_eq!(civil_from_days(AUG_18 / DAY), (2026, 8, 18));
+        assert_eq!(civil_from_days(DEC_1 / DAY), (2026, 12, 1));
+        assert_eq!(weekday(AUG_18), 2);
+        assert_eq!(weekday(DEC_1), 2);
+        assert_eq!(days_from_civil(2026, 8, 18), AUG_18 / DAY);
+    }
+
+    #[test]
+    fn daylight_saving_follows_the_us_rule() {
+        let d = |m, day| days_from_civil(2026, m, day);
+        // 2026: from Sunday 8 March to Sunday 1 November.
+        assert!(!us_dst(d(3, 7)));
+        assert!(us_dst(d(3, 8)));
+        assert!(us_dst(d(10, 31)));
+        assert!(!us_dst(d(11, 1)));
+        assert!(!us_dst(d(1, 15)));
+    }
+
+    /// One reset instant for everybody, wherever their clock is; and for a
+    /// US Central player it is the 10:00 the old rule used, in summer and
+    /// in winter.
+    #[test]
+    fn the_reset_is_one_instant_on_every_clock() {
+        for (base, central) in [(AUG_18, -5 * 3600), (DEC_1, -6 * 3600)] {
+            // An instant in the afternoon UTC of that Tuesday.
+            let utc = base + 20 * 3600;
+            let mut resets = Vec::new();
+            for off in [central, -7 * 3600, -8 * 3600, 0, 3600, 9 * 3600 + 1800] {
+                let log_now = utc + off;
+                resets.push(day_start_at(log_now, Some(off)) - off);
+                assert_eq!(
+                    week_start_at(log_now, Some(off)) - off,
+                    resets[0],
+                    "a Tuesday's reset starts the week"
+                );
+            }
+            assert!(resets.iter().all(|&r| r == resets[0]), "{resets:?}");
+            // 11:00 Eastern: 15:00 UTC in summer, 16:00 in winter.
+            let hour = if base == AUG_18 { 15 } else { 16 };
+            assert_eq!(resets[0], base + hour * 3600);
+            // The Central player's clock reads 10:00, as the old rule says.
+            let log_now = utc + central;
+            assert_eq!(day_start_at(log_now, Some(central)), day_start(log_now));
+            assert_eq!(week_start_at(log_now, Some(central)), week_start(log_now));
+        }
+    }
+
+    #[test]
+    fn before_the_reset_the_day_is_the_one_before() {
+        let off = -5 * 3600;
+        // 14:59 UTC on the 18th is before the reset: the 17th's still holds.
+        let r = day_start_at(AUG_18 + 15 * 3600 - 60 + off, Some(off)) - off;
+        assert_eq!(r, AUG_18 - DAY + 15 * 3600);
+        // Without an offset, the log's clock rule stands.
+        assert_eq!(day_start_at(AUG_18, None), day_start(AUG_18));
     }
 }

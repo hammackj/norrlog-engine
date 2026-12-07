@@ -253,7 +253,9 @@ impl Feed {
             Event::Death { victim, .. } if !victim.is_you() => self
                 .xp_unclaimed
                 .take()
-                .is_some_and(|at| entry.timestamp - at <= PAID_WITHIN),
+                // An earlier experience line only: a stamp that went
+                // backwards (a clock change) cannot pay a later death.
+                .is_some_and(|at| (0..=PAID_WITHIN).contains(&(entry.timestamp - at))),
             _ => false,
         };
         if matches!(entry.event, Event::Experience { .. }) {
@@ -303,6 +305,7 @@ mod tests {
     struct Spy {
         zones: Vec<Option<String>>,
         kinds: Vec<String>,
+        paid: Vec<bool>,
         finished: bool,
     }
 
@@ -313,6 +316,7 @@ mod tests {
         fn on_entry(&mut self, entry: &LogEntry, cx: &Context<'_>) {
             self.zones.push(cx.zone.map(str::to_string));
             self.kinds.push(format!("{:?}", entry.event));
+            self.paid.push(cx.paid);
         }
         fn finish(&mut self, _cx: &Context<'_>) {
             self.finished = true;
@@ -353,6 +357,20 @@ mod tests {
                 Some("The Oasis of Marr".into()),
             ]
         );
+    }
+
+    /// A kill is paid by the experience line just before it, and never by
+    /// one stamped after it: when the clock steps back between the two, the
+    /// older death does not claim the later experience.
+    #[test]
+    fn a_death_is_paid_only_by_earlier_experience() {
+        let spy = run("\
+[Tue Jul 28 15:03:10 2026] You gain experience!!
+[Tue Jul 28 15:03:10 2026] You have slain a rat!
+[Tue Jul 28 15:04:10 2026] You gain experience!!
+[Tue Jul 28 14:04:09 2026] You have slain a rat!
+");
+        assert_eq!(spy.paid, vec![false, true, false, false]);
     }
 
     /// A zone-change line is itself in the zone it announces.

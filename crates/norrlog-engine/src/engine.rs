@@ -659,6 +659,11 @@ pub struct Engine {
     /// UTC. Rather than guess the machine's offset we measure it: when tailing
     /// reaches the end of the file, the newest line is approximately "now".
     clock_offset: Option<i64>,
+    /// When the newest line arrived, by this machine's monotonic clock:
+    /// what [`Engine::now`] counts on from, so a correction to the system
+    /// clock cannot rewind or jump a live timer.
+    #[serde(skip)]
+    newest_arrived: Option<std::time::Instant>,
     live: bool,
     log_missing: bool,
     /// The six collectors that read this log for the *record* rather than for
@@ -836,6 +841,7 @@ impl Engine {
             played_seconds: 0,
             seen_logon: false,
             clock_offset: None,
+            newest_arrived: None,
             live: false,
             log_missing: false,
             record: crate::record::Record::new(),
@@ -979,7 +985,14 @@ impl Engine {
         if self.last_timestamp == 0 {
             return;
         }
-        self.clock_offset = Some(self.last_timestamp - system_now());
+        let offset = self.last_timestamp - system_now();
+        self.clock_offset = Some(offset);
+        self.newest_arrived = Some(std::time::Instant::now());
+        // The player's zone, to the quarter hour: what places the server's
+        // reset on this log's clock.
+        let zone = Some((offset as f64 / 900.0).round() as i64 * 900);
+        self.lockouts.set_utc_offset(zone);
+        self.quests.task_tracker_mut().set_utc_offset(zone);
     }
 
     /// How far the log's clock runs ahead of this machine's, in seconds, once
@@ -1014,12 +1027,19 @@ impl Engine {
 
     /// Current time in the log's clock domain.
     ///
-    /// While following live this advances with the wall clock, so buff timers
-    /// keep counting down during a quiet stretch instead of freezing on the
-    /// last line seen.
+    /// While following live this is the newest line's stamp plus the time
+    /// since it arrived, by the monotonic clock, so buff timers keep counting
+    /// down during a quiet stretch instead of freezing on the last line seen,
+    /// and a correction to the system clock moves nothing.
+    ///
+    /// The log's own clock is followed as written: when its stamps step
+    /// back (a daylight-saving change, the player's clock corrected), `now`
+    /// steps back with the next line. Each line is the client's word on the
+    /// time, and nothing better is known. A machine that sleeps stops the
+    /// monotonic clock; the first line after waking puts `now` right again.
     pub fn now(&self) -> i64 {
-        match (self.live, self.clock_offset) {
-            (true, Some(off)) => (system_now() + off).max(self.last_timestamp),
+        match (self.live, self.newest_arrived) {
+            (true, Some(at)) => self.last_timestamp + at.elapsed().as_secs() as i64,
             _ => self.last_timestamp,
         }
     }
@@ -1631,7 +1651,7 @@ impl Engine {
                 // the same second. Only the bar reading knows how much of it
                 // the old level still needed; the rest is the new level's.
                 if let Some((at, before)) = self.xp_ding.take() {
-                    if entry.timestamp - at <= 1 {
+                    if (0..=1).contains(&(entry.timestamp - at)) {
                         let level = self.exp.current_record().level.unwrap_or(0);
                         self.carry_xp_bar(level, (before + percent - 100.).max(0.));
                     }
@@ -1746,10 +1766,9 @@ impl Engine {
                     // before. So a fresh, unclaimed experience line credits
                     // the death too. Within a second, because coin and the
                     // corpse's last words can land between the two.
-                    let paid = self
-                        .xp_unclaimed
-                        .take()
-                        .is_some_and(|at| entry.timestamp - at <= norrlog_core::feed::PAID_WITHIN);
+                    let paid = self.xp_unclaimed.take().is_some_and(|at| {
+                        (0..=norrlog_core::feed::PAID_WITHIN).contains(&(entry.timestamp - at))
+                    });
                     // Tasks and Sky quests take the same verdict through
                     // `quests`, which reads it from the context.
                     self.paid_death = paid;
@@ -7568,6 +7587,33 @@ mod tests {
         );
         assert_eq!(e.now(), e.snapshot(1).log_time);
         assert!(!e.snapshot(1).live);
+    }
+
+    /// Live, `now` is the newest line plus monotonic time since it came,
+    /// not the system clock; and when the log's clock steps back, it
+    /// follows the log.
+    #[test]
+    fn now_counts_from_the_newest_line_by_the_monotonic_clock() {
+        let mut e = engine();
+        feed(
+            &mut e,
+            &["[Sun Nov 01 01:30:00 2026] You slash a rat for 10 points of damage."],
+        );
+        e.set_live(true);
+        let t = e.last_timestamp();
+        assert!((t..=t + 1).contains(&e.now()));
+        // Pretend the line came a minute ago: the system clock is not read.
+        e.newest_arrived =
+            std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60));
+        assert!((t + 60..=t + 61).contains(&e.now()));
+        // Daylight saving ends: the next line is stamped an hour earlier.
+        feed(
+            &mut e,
+            &["[Sun Nov 01 01:05:00 2026] You slash a rat for 10 points of damage."],
+        );
+        let back = e.last_timestamp();
+        assert_eq!(back, t - 25 * 60);
+        assert!((back..=back + 1).contains(&e.now()));
     }
 
     /// The live-session case: the app sits running for a while before play

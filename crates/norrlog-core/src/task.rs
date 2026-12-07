@@ -122,11 +122,18 @@ impl TaskRecord {
     /// one of them is ticked; with none defined, any completion at all is the
     /// only evidence available that it is finished.
     pub fn outstanding(&self, now: i64) -> bool {
+        self.outstanding_at(now, None)
+    }
+
+    /// [`Self::outstanding`] for a player whose clock is `utc_offset`
+    /// seconds ahead of UTC, which places the weekly reset; see
+    /// [`crate::lockout::day_start_at`].
+    pub fn outstanding_at(&self, now: i64, utc_offset: Option<i64>) -> bool {
         if self.assigned.is_none() {
             return false;
         }
         if self.weekly {
-            let since = crate::lockout::week_start(now);
+            let since = crate::lockout::week_start_at(now, utc_offset);
             // A weekly task is only outstanding if you are actually holding
             // it. Zoning into the raid zone is what assigns one, so a task
             // taken and finished three weeks ago is not work in front of you —
@@ -218,6 +225,9 @@ pub struct TaskTracker {
     /// been done "this week" is a question about the week the log describes,
     /// and re-reading an old log must not answer it from today's date.
     last_at: i64,
+    /// The player's clock against UTC, once measured, for the weekly reset.
+    #[serde(skip)]
+    utc_offset: Option<i64>,
 }
 
 impl TaskTracker {
@@ -416,6 +426,12 @@ impl TaskTracker {
         });
     }
 
+    /// The player's clock is `offset` seconds ahead of UTC; see
+    /// [`crate::lockout::day_start_at`].
+    pub fn set_utc_offset(&mut self, offset: Option<i64>) {
+        self.utc_offset = offset;
+    }
+
     /// Tasks with the most recent activity first.
     pub fn report(&self) -> TaskReport {
         let mut tasks: Vec<TaskRecord> = self.tasks.values().cloned().collect();
@@ -424,7 +440,7 @@ impl TaskTracker {
         // from a week ago must be judged against the week it describes.
         let now = self.last_at;
         for t in tasks.iter_mut() {
-            t.still_to_do = t.outstanding(now);
+            t.still_to_do = t.outstanding_at(now, self.utc_offset);
         }
         let mut achievements = self.achievements.clone();
         achievements.sort_by_key(|a| std::cmp::Reverse(a.at));

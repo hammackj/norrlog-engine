@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Clocks.** `Engine::now()` counts from the newest line by the monotonic
+  clock, so a system clock correction no longer moves live timers. The
+  lockout grid and weekly tasks place the server's reset (11:00 US
+  Eastern) on the player's clock once the engine has measured its UTC
+  offset (`lockout::day_start_at`, `week_start_at`); before that, 10:00 on
+  the log's clock as before. An experience line stamped after a death
+  (the clock stepped back) no longer pays for it.
 - **The pid file is private.** `pidfile` keeps its record in this user's
   runtime directory (`$XDG_RUNTIME_DIR`, or a 0700 `norrlog-<uid>` in the
   temp directory) instead of the shared temp directory, writes it whole
