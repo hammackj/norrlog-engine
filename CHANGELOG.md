@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`Event::Missed { count }`.** Sent on `/api/events` to a client that
+  fell behind and lost `count` events, so it knows to read again what it
+  keeps.
 - **Recipe books from the game.** `RecipeBook::use_file` can be called
   more than once; every book named is merged, in order. A recipe's yield
   is also read from `yields`, as the item sites write it. The docs no
