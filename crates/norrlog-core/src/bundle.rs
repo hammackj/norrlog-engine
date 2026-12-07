@@ -1029,7 +1029,9 @@ mod observed_recipe_tests {
         );
         // A book-costed product keeps the book's skill (the craft took it
         // from the book too) but none of the book's components.
-        report.crafts.push(craft("Ant's Potion", Some("Alchemy"), 1, 0, 0));
+        report
+            .crafts
+            .push(craft("Ant's Potion", Some("Alchemy"), 1, 0, 0));
         report.costs.push(RecipeCost {
             item: "Ant's Potion".into(),
             skill: Some("Alchemy".into()),
