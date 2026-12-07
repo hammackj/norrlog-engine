@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A settings edit that failed to save is saved with the next one.** When
+  a setter (`set_buff_mark`, `set_actor_mark`, `set_actor_class`,
+  `set_class_module`, `define_task`, `define_sky_quest`) could not save,
+  its change stayed in effect, but the next edit of the same file that did
+  save replaced the engine's copy with the file's, which never had it: the
+  failed edit was gone, from memory and from disk. Edits that fail to save,
+  removals included, are now kept and applied, in the order made, with the
+  next edit of that file, over what the file then holds; for an entry the
+  engine changed its edit wins, and every other entry keeps what the file
+  holds. `Engine::with_settings_dir` documents the rule.
+
 ## 0.3.0 (2026-12-07)
 
 - **The README's link to `ASSETS.md` works in the published crates.** Each

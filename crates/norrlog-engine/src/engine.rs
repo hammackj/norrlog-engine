@@ -416,6 +416,24 @@ enum Loaded<T> {
     Failed,
 }
 
+/// Edits to each settings file that it does not hold yet, because saving
+/// them failed, by the key they change, oldest first: the latest edit of a
+/// key replaces any earlier one. A removal is kept as an edit (`None`).
+/// Each is in effect in the engine, and is saved with the next edit of the
+/// same file that saves; see [`Engine::save_edit`].
+#[derive(Default)]
+struct UnsavedEdits {
+    buff_marks: Vec<(String, Option<BuffMark>)>,
+    actor_marks: Vec<(String, Option<ActorMark>)>,
+    /// By class name, as the file keeps them.
+    actor_classes: Vec<(String, Option<String>)>,
+    /// Whether the class's module is switched off.
+    class_modules: Vec<(String, bool)>,
+    /// Keyed by the lowercased name, as the tracker matches them.
+    tasks: Vec<(String, TaskDef)>,
+    sky_quests: Vec<(String, SkyQuestDef)>,
+}
+
 /// Offsets from UTC a player's clock can have: UTC-12 to UTC+14.
 pub const PLAUSIBLE_UTC_OFFSETS: std::ops::RangeInclusive<i64> = -12 * 3600..=14 * 3600;
 
@@ -534,6 +552,10 @@ pub struct Engine {
     /// file name, with why. Not saved over while they stay that way.
     #[serde(skip)]
     settings_errors: std::collections::BTreeMap<String, String>,
+    /// Edits in effect here that their settings file does not hold yet,
+    /// because saving them failed. See [`Engine::save_edit`].
+    #[serde(skip)]
+    unsaved: UnsavedEdits,
     parser: Parser,
     tracker: EncounterTracker,
     /// Your spells running on others, for the overlay's `others` panel.
@@ -914,6 +936,7 @@ impl Engine {
             record: crate::record::Record::new(),
             settings_dir: None,
             settings_errors: Default::default(),
+            unsaved: Default::default(),
             feed_zone: None,
             alerts: AlertBook::new(),
             recent_lines: VecDeque::new(),
@@ -935,6 +958,19 @@ impl Engine {
     /// to the file as it stands, under a lock, and the editing engine then
     /// takes up what the file holds, so no engine's save discards another's
     /// edit.
+    ///
+    /// # Saving
+    ///
+    /// An edit whose save fails stays in effect in this engine, and is kept
+    /// as unsaved, a removal as much as an addition. The next edit of the
+    /// same file saves it too: the file is read as it stands then, this
+    /// engine's unsaved edits are applied to it in the order they were
+    /// made, the new one last, and the result is written. For an entry this
+    /// engine changed, its edit wins over what the file holds, another
+    /// engine's later edit of that entry included, as it would had the
+    /// first save gone through; every other entry keeps what the file
+    /// holds. An engine dropped before a save goes through loses its
+    /// unsaved edits, and the file keeps what it last held.
     pub fn with_settings_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
         self.settings_dir = dir;
         self.load_marks();
@@ -972,6 +1008,45 @@ impl Engine {
         // It read and saved: whatever was wrong with it has been put right.
         self.settings_errors.remove(name);
         Ok(Some(saved))
+    }
+
+    /// Make one edit, `value` for `key`, to the settings file `name`, with
+    /// `apply`, and save it along with any earlier edits of that file whose
+    /// save failed (`unsaved` picks them out). Returns what the file holds
+    /// afterwards, as [`Engine::update_settings`] does; the caller has
+    /// already applied the edit in memory.
+    ///
+    /// The merge rule is the one under "Saving" on
+    /// [`Engine::with_settings_dir`]: the pending edits are applied, in the
+    /// order made, to the file as it stands under the lock. A save that goes
+    /// through takes them all; one that fails keeps them all, the new one
+    /// with them. Without a settings directory nothing is pending.
+    fn save_edit<T, V: Clone>(
+        &mut self,
+        name: &str,
+        unsaved: fn(&mut UnsavedEdits) -> &mut Vec<(String, V)>,
+        absent: impl FnOnce() -> T,
+        key: String,
+        value: V,
+        apply: impl Fn(&mut T, &str, V),
+    ) -> anyhow::Result<Option<T>>
+    where
+        T: Serialize + serde::de::DeserializeOwned,
+    {
+        if self.settings_dir.is_none() {
+            return Ok(None);
+        }
+        let pending = unsaved(&mut self.unsaved);
+        pending.retain(|(k, _)| *k != key);
+        pending.push((key, value));
+        let edits = pending.clone();
+        let saved = self.update_settings(name, absent, |file| {
+            for (k, v) in edits {
+                apply(file, &k, v);
+            }
+        })?;
+        unsaved(&mut self.unsaved).clear();
+        Ok(saved)
     }
 
     /// Read the settings file `name` at startup. A file that is there but
@@ -1064,6 +1139,7 @@ impl Engine {
         self.resolver.swap_db(&mut fresh.resolver);
         self.settings_dir = fresh.settings_dir;
         self.settings_errors = fresh.settings_errors;
+        self.unsaved = fresh.unsaved;
         self.alerts = fresh.alerts;
         self.log_missing = fresh.log_missing;
 

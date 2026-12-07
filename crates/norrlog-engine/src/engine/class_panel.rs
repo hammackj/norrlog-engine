@@ -144,10 +144,12 @@ impl Engine {
     }
 
     /// Switch a class's module on or off. `Ok(false)` when no class has
-    /// that name.    ///
+    /// that name.
+    ///
     /// The change applies at once. An error means it could not be saved: it
-    /// holds until the engine is dropped, and the file keeps what it last
-    /// held.
+    /// stays in effect, and is saved with the next edit of the same file
+    /// that saves (see "Saving" on [`Engine::with_settings_dir`]); the file
+    /// keeps what it last held until then.
     pub fn set_class_module(&mut self, class: &str, enabled: bool) -> anyhow::Result<bool> {
         let Some(m) = self
             .class_modules
@@ -157,18 +159,21 @@ impl Engine {
             return Ok(false);
         };
         let name = m.class.name().to_string();
-        let edit = move |off: &mut std::collections::BTreeSet<String>| {
-            if enabled {
-                off.remove(&name);
+        let switch = |off: &mut std::collections::BTreeSet<String>, name: &str, is_off: bool| {
+            if is_off {
+                off.insert(name.to_string());
             } else {
-                off.insert(name);
+                off.remove(name);
             }
         };
-        (edit.clone())(&mut self.class_modules_off);
-        let saved = self.update_settings(
+        switch(&mut self.class_modules_off, &name, !enabled);
+        let saved = self.save_edit(
             "class-modules.json",
+            |u| &mut u.class_modules,
             ClassModulesFile::default,
-            |file: &mut ClassModulesFile| edit(&mut file.off),
+            name,
+            !enabled,
+            |file: &mut ClassModulesFile, name, is_off| switch(&mut file.off, name, is_off),
         )?;
         if let Some(file) = saved {
             self.class_modules_off = file.off;

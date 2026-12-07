@@ -499,3 +499,142 @@ fn read_tells_agrees_with_a_full_parse_and_can_be_retried() {
     let r = e.tell_report();
     assert_eq!((r.total_received, r.total_sent), (2, 1));
 }
+
+/// An edit whose save failed was dropped from memory by the next edit of
+/// the same file that saved: the engine took up the file's merge, which
+/// never had it. Unsaved edits, removals included, are now kept and saved
+/// with the next edit of that file, over what the file then holds.
+#[test]
+fn an_edit_that_failed_to_save_is_saved_with_the_next_one() {
+    use norrlog_core::class::Class;
+    let d = settings_dir("retry");
+    let player = || ActorMark {
+        role: norrlog_core::roster::Role::Player,
+        owner: None,
+        merc_type: None,
+    };
+    let task = |name: &str| TaskDef {
+        name: name.into(),
+        steps: Vec::new(),
+    };
+    let sky = |name: &str| {
+        let mut q = norrlog_core::skyquest::seed_quests().remove(0);
+        q.name = name.into();
+        q
+    };
+    let mut e = engine().with_settings_dir(Some(d.clone()));
+    // Saved while the files were good: these are taken back below.
+    e.set_buff_mark("Gone", Some(BuffMark::Aura)).unwrap();
+    e.set_actor_mark("Gone", Some(player())).unwrap();
+    e.set_actor_class("Gone", Some(Class::Bard)).unwrap();
+    assert!(e.set_class_module("Rogue", false).unwrap());
+
+    let files = [
+        "buff-marks.json",
+        "actor-marks.json",
+        "actor-classes.json",
+        "class-modules.json",
+        "tasks.json",
+        "sky-quests.json",
+    ];
+    for f in files {
+        std::fs::write(d.join(f), "{ not json").unwrap();
+    }
+    // Every one of these applies, and fails to save.
+    assert!(e.set_buff_mark("Gone", None).is_err());
+    assert!(e.set_buff_mark("First", Some(BuffMark::Aura)).is_err());
+    assert!(e.set_actor_mark("Gone", None).is_err());
+    assert!(e.set_actor_mark("First", Some(player())).is_err());
+    assert!(e.set_actor_class("Gone", None).is_err());
+    assert!(e.set_actor_class("First", Some(Class::Cleric)).is_err());
+    assert!(e.set_class_module("Rogue", true).is_err());
+    assert!(e.set_class_module("Bard", false).is_err());
+    assert!(e.define_task(task("First Cull")).is_err());
+    assert!(e.define_sky_quest(sky("First Errand")).is_err());
+
+    // Repaired: the files as another engine left them, with an edit of its
+    // own, and still holding what this one took back.
+    let write = |f: &str, v: serde_json::Value| {
+        std::fs::write(d.join(f), serde_json::to_string(&v).unwrap()).unwrap()
+    };
+    write(
+        "buff-marks.json",
+        serde_json::json!({"gone": "aura", "theirs": "permanent"}),
+    );
+    write(
+        "actor-marks.json",
+        serde_json::json!({"gone": {"role": "player"}, "theirs": {"role": "player"}}),
+    );
+    write(
+        "actor-classes.json",
+        serde_json::json!({"gone": "Bard", "theirs": "Wizard"}),
+    );
+    write(
+        "class-modules.json",
+        serde_json::json!({"off": ["Rogue", "Monk"]}),
+    );
+    write(
+        "tasks.json",
+        serde_json::to_value([task("Their Cull")]).unwrap(),
+    );
+    write(
+        "sky-quests.json",
+        serde_json::to_value([sky("Their Errand")]).unwrap(),
+    );
+
+    // An unrelated edit of each file, which saves.
+    e.set_buff_mark("Second", Some(BuffMark::Permanent))
+        .unwrap();
+    e.set_actor_mark("Second", Some(player())).unwrap();
+    e.set_actor_class("Second", Some(Class::Rogue)).unwrap();
+    assert!(e.set_class_module("Shaman", false).unwrap());
+    e.define_task(task("Second Cull")).unwrap();
+    e.define_sky_quest(sky("Second Errand")).unwrap();
+
+    let check = |e: &Engine, who: &str| {
+        let marks: Vec<String> = e.buff_marks().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(marks, ["first", "second", "theirs"], "{who}");
+        let actors: Vec<String> = e.actor_marks().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(actors, ["first", "second", "theirs"], "{who}");
+        let classes: Vec<(&str, Class)> = e
+            .actor_classes
+            .iter()
+            .map(|(k, c)| (k.as_str(), *c))
+            .collect();
+        assert_eq!(
+            classes,
+            [
+                ("first", Class::Cleric),
+                ("second", Class::Rogue),
+                ("theirs", Class::Wizard)
+            ],
+            "{who}"
+        );
+        let off: Vec<&str> = e.class_modules_off.iter().map(|s| s.as_str()).collect();
+        assert_eq!(off, ["Bard", "Monk", "Shaman"], "{who}");
+        let tasks: Vec<String> = e
+            .quests
+            .task_tracker()
+            .definitions()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(tasks, ["First Cull", "Second Cull", "Their Cull"], "{who}");
+        let quests: Vec<&str> = e
+            .quests
+            .sky_tracker()
+            .definitions()
+            .iter()
+            .map(|q| q.name.as_str())
+            .collect();
+        assert_eq!(
+            quests,
+            ["Their Errand", "First Errand", "Second Errand"],
+            "{who}"
+        );
+    };
+    check(&e, "the engine that edited");
+    check(&engine().with_settings_dir(Some(d.clone())), "reloaded");
+    assert!(e.settings_errors().is_empty());
+    std::fs::remove_dir_all(&d).unwrap();
+}

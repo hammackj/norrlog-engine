@@ -54,17 +54,23 @@ impl Engine {
             .collect()
     }
 
-    /// Add or replace a Sky quest definition, and persist the catalogue.    ///
+    /// Add or replace a Sky quest definition, and persist the catalogue.
+    ///
     /// The change applies at once. An error means it could not be saved: it
-    /// holds until the engine is dropped, and the file keeps what it last
-    /// held.
+    /// stays in effect, and is saved with the next edit of the same file
+    /// that saves (see "Saving" on [`Engine::with_settings_dir`]); the file
+    /// keeps what it last held until then.
     pub fn define_sky_quest(&mut self, def: SkyQuestDef) -> anyhow::Result<()> {
         self.quests.sky_tracker_mut().define(def.clone());
         // No file yet means the built-in table, as loading reads it.
-        let saved = self.update_settings(
+        let saved = self.save_edit(
             "sky-quests.json",
+            |u| &mut u.sky_quests,
             norrlog_core::skyquest::seed_quests,
-            |defs: &mut Vec<SkyQuestDef>| match defs.iter_mut().find(|d| d.name == def.name) {
+            def.name.clone(),
+            def,
+            |defs: &mut Vec<SkyQuestDef>, name, def| match defs.iter_mut().find(|d| d.name == name)
+            {
                 Some(d) => *d = def,
                 None => defs.push(def),
             },
@@ -161,18 +167,22 @@ impl Engine {
         self.quests.task_tracker().report_at(self.now())
     }
 
-    /// Seed a task's objectives, and persist them.    ///
+    /// Seed a task's objectives, and persist them.
+    ///
     /// The change applies at once. An error means it could not be saved: it
-    /// holds until the engine is dropped, and the file keeps what it last
-    /// held.
+    /// stays in effect, and is saved with the next edit of the same file
+    /// that saves (see "Saving" on [`Engine::with_settings_dir`]); the file
+    /// keeps what it last held until then.
     pub fn define_task(&mut self, def: TaskDef) -> anyhow::Result<()> {
         self.quests.task_tracker_mut().define(def.clone());
         // No file yet means the seeded table, as loading reads it.
-        let saved = self.update_settings(
+        let saved = self.save_edit(
             "tasks.json",
+            |u| &mut u.tasks,
             norrlog_core::task::seed_definitions,
-            |defs: &mut Vec<TaskDef>| {
-                let key = def.name.to_lowercase();
+            def.name.to_lowercase(),
+            def,
+            |defs: &mut Vec<TaskDef>, key, def| {
                 match defs.iter_mut().find(|d| d.name.to_lowercase() == key) {
                     Some(d) => *d = def,
                     None => defs.push(def),

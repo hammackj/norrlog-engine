@@ -9,22 +9,18 @@ impl Engine {
     /// access to GUI config — classifies identically.
     ///
     /// The change applies at once. An error means it could not be saved: it
-    /// holds until the engine is dropped, and the file keeps what it last
-    /// held.
+    /// stays in effect, and is saved with the next edit of the same file
+    /// that saves (see "Saving" on [`Engine::with_settings_dir`]); the file
+    /// keeps what it last held until then.
     pub fn set_buff_mark(&mut self, name: &str, mark: Option<BuffMark>) -> anyhow::Result<()> {
         self.resolver.set_mark(name, mark);
-        let key = name.to_lowercase();
-        let saved = self.update_settings(
+        let saved = self.save_edit(
             "buff-marks.json",
+            |u| &mut u.buff_marks,
             std::collections::BTreeMap::new,
-            |marks: &mut std::collections::BTreeMap<String, BuffMark>| match mark {
-                Some(m) => {
-                    marks.insert(key, m);
-                }
-                None => {
-                    marks.remove(&key);
-                }
-            },
+            name.to_lowercase(),
+            mark,
+            put,
         )?;
         // What the file holds now, other engines' edits included.
         if let Some(marks) = saved {
@@ -52,25 +48,26 @@ impl Engine {
     /// Say what `name` is, and whose: "player", "mercenary" or "pet", with
     /// the owner for the last two. `None` takes the mark back, and the log's
     /// own evidence applies again. Saved at once, and applied to every fight,
-    /// past ones included, since the meter reads it when it is built.    ///
+    /// past ones included, since the meter reads it when it is built.
+    ///
     /// The change applies at once. An error means it could not be saved: it
-    /// holds until the engine is dropped, and the file keeps what it last
-    /// held.
+    /// stays in effect, and is saved with the next edit of the same file
+    /// that saves (see "Saving" on [`Engine::with_settings_dir`]); the file
+    /// keeps what it last held until then.
     pub fn set_actor_mark(&mut self, name: &str, mark: Option<ActorMark>) -> anyhow::Result<()> {
         let key = name.trim().to_lowercase();
         if key.is_empty() {
             return Ok(());
         }
-        let edit = |marks: &mut std::collections::BTreeMap<String, ActorMark>| match mark {
-            Some(m) => {
-                marks.insert(key, m);
-            }
-            None => {
-                marks.remove(&key);
-            }
-        };
-        (edit.clone())(&mut self.actor_marks);
-        let saved = self.update_settings("actor-marks.json", Default::default, edit)?;
+        put(&mut self.actor_marks, &key, mark.clone());
+        let saved = self.save_edit(
+            "actor-marks.json",
+            |u| &mut u.actor_marks,
+            Default::default,
+            key,
+            mark,
+            put,
+        )?;
         if let Some(marks) = saved {
             self.actor_marks = marks;
         }
@@ -81,8 +78,9 @@ impl Engine {
     /// and applied to every fight, as the marks are.
     ///
     /// The change applies at once. An error means it could not be saved: it
-    /// holds until the engine is dropped, and the file keeps what it last
-    /// held.
+    /// stays in effect, and is saved with the next edit of the same file
+    /// that saves (see "Saving" on [`Engine::with_settings_dir`]); the file
+    /// keeps what it last held until then.
     pub fn set_actor_class(
         &mut self,
         name: &str,
@@ -92,26 +90,15 @@ impl Engine {
         if key.is_empty() {
             return Ok(());
         }
-        match class {
-            Some(c) => {
-                self.actor_classes.insert(key.clone(), c);
-            }
-            None => {
-                self.actor_classes.remove(&key);
-            }
-        }
+        put(&mut self.actor_classes, &key, class);
         // Saved by class name; a name this build does not know is kept.
-        let saved = self.update_settings(
+        let saved = self.save_edit(
             "actor-classes.json",
+            |u| &mut u.actor_classes,
             Default::default,
-            |named: &mut std::collections::BTreeMap<String, String>| match class {
-                Some(c) => {
-                    named.insert(key, c.name().to_string());
-                }
-                None => {
-                    named.remove(&key);
-                }
-            },
+            key,
+            class.map(|c| c.name().to_string()),
+            put,
         )?;
         if let Some(named) = saved {
             self.actor_classes = classes_by_name(named);
@@ -166,4 +153,16 @@ fn classes_by_name(
         .into_iter()
         .filter_map(|(k, c)| Some((k, norrlog_core::class::parse_class_name(&c)?)))
         .collect()
+}
+
+/// Set `key` in `map` to `value`, or remove it for `None`.
+pub(super) fn put<V>(map: &mut std::collections::BTreeMap<String, V>, key: &str, value: Option<V>) {
+    match value {
+        Some(v) => {
+            map.insert(key.to_string(), v);
+        }
+        None => {
+            map.remove(key);
+        }
+    }
 }
