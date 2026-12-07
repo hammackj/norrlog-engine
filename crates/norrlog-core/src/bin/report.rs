@@ -39,6 +39,7 @@ fn main() -> anyhow::Result<()> {
 
     let reader = BufReader::with_capacity(1 << 20, std::fs::File::open(&path)?);
     let mut encounters: Vec<Encounter> = Vec::new();
+    let mut gathered = Gathered::default();
     let mut last_ts = 0i64;
 
     let start = Instant::now();
@@ -53,6 +54,7 @@ fn main() -> anyhow::Result<()> {
             continue;
         };
         last_ts = entry.timestamp;
+        gathered.note(&entry.event);
 
         match &entry.event {
             Event::CastStart { source, spell, .. } if source.is_you() => {
@@ -177,8 +179,13 @@ fn main() -> anyhow::Result<()> {
                 .count()
         })
         .sum();
-    let coin: u64 = encounters.iter().map(|e| e.coin_copper).sum();
-    let loot_count: usize = encounters.iter().map(|e| e.loot.len()).sum();
+    // From the log rather than the fights: loot and coin with no fight open
+    // (a corpse looted after the fight closed, a chest, a split) are not in
+    // any encounter, and summing the encounters' rows left them out.
+    let Gathered {
+        loot: loot_count,
+        coin_copper: coin,
+    } = gathered;
 
     println!("\n=== totals ===");
     println!("damage (all actors) : {total_dmg}");
@@ -189,6 +196,28 @@ fn main() -> anyhow::Result<()> {
     println!("coin                : {:.2} platinum", coin as f64 / 1000.0);
 
     Ok(())
+}
+
+/// Loot and corpse coin over the whole log, counted as each line is read,
+/// whether or not a fight was open to take it.
+#[derive(Debug, Default, PartialEq)]
+struct Gathered {
+    /// Loot lines: what you took, one per line.
+    loot: usize,
+    /// Coin from corpses and splits, in copper.
+    coin_copper: u64,
+}
+
+impl Gathered {
+    fn note(&mut self, event: &Event) {
+        match event {
+            Event::Loot { .. } => self.loot += 1,
+            Event::CoinLoot { coin } => {
+                self.coin_copper = self.coin_copper.saturating_add(coin.as_copper())
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The `n` items with the highest `key`, highest first, borrowed from

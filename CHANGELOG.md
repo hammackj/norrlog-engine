@@ -88,6 +88,12 @@
   memory it was meant to bound were not; the error returned is still the
   first limit reached. Included quest lines are also gone through in place
   rather than copied whole first.
+- **`norrlog-report` counts loot and coin taken outside a fight.** Its
+  whole-log totals summed only the fights' rows, and loot or corpse coin
+  with no fight open (a corpse looted after the fight had closed, a chest)
+  belongs to none, so a log of only such lines reported 0 items and 0
+  platinum. The totals now count every loot and coin line once; the
+  per-fight loot lists are as before.
 - **The item database gives an item the skill of this log's game.** When
   no combine in the log showed an item's tradeskill, `Engine::item_database`
   took the skill of the first recipe listed for it, which could be the
