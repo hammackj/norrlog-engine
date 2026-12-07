@@ -57,6 +57,12 @@ sky-quest definitions) are read from and saved to the directory given to
 `Engine::with_settings_dir`. Without one the engine keeps them in memory
 only. Nothing is read from the environment.
 
+## Bundled data
+
+The quest guides, the Plane of Sky catalogue and the class modules are
+compiled in. [ASSETS.md](ASSETS.md) says where each comes from and on
+what basis it is shipped.
+
 ## Stability
 
 Before 1.0 the API follows Norrlog's needs and may change between minor

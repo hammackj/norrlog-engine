@@ -988,7 +988,7 @@
      "item": "Kuuan Light",
      "get": "ground",
      "where": "Harbinger's Spire",
-     "note": "On top of the big red spire in the middle."
+     "note": "At the top of the red spire at the centre of the zone."
     },
     {
      "item": "Blood Suspension",
@@ -1157,7 +1157,7 @@
          "item": "Small Block of Magic Clay",
          "get": "cast",
          "from": "an Enchanter",
-         "note": "Made from a Large Block of Magic Clay, which an Enchanter casts on a Large Block of Clay."
+         "note": "Cut from a Large Block of Magic Clay: an Enchanter's spell on a Large Block of Clay."
         },
         {
          "item": "Casserole Dish",
@@ -1392,7 +1392,7 @@
          "item": "Small Block of Magic Clay",
          "get": "cast",
          "from": "an Enchanter",
-         "note": "Made from a Large Block of Magic Clay, which an Enchanter casts on a Large Block of Clay."
+         "note": "Cut from a Large Block of Magic Clay: an Enchanter's spell on a Large Block of Clay."
         },
         {
          "item": "Vial of Viscous Mana",
@@ -1718,7 +1718,7 @@
          "item": "Small Block of Magic Clay",
          "get": "cast",
          "from": "an Enchanter",
-         "note": "Made from a Large Block of Magic Clay, which an Enchanter casts on a Large Block of Clay."
+         "note": "Cut from a Large Block of Magic Clay: an Enchanter's spell on a Large Block of Clay."
         },
         {
          "item": "File",
@@ -1898,7 +1898,7 @@
          "item": "Small Block of Magic Clay",
          "get": "cast",
          "from": "an Enchanter",
-         "note": "Made from a Large Block of Magic Clay, which an Enchanter casts on a Large Block of Clay."
+         "note": "Cut from a Large Block of Magic Clay: an Enchanter's spell on a Large Block of Clay."
         },
         {
          "item": "Vial of Distilled Mana",
@@ -2194,7 +2194,7 @@
          "item": "Small Block of Magic Clay",
          "get": "cast",
          "from": "an Enchanter",
-         "note": "Made from a Large Block of Magic Clay, which an Enchanter casts on a Large Block of Clay."
+         "note": "Cut from a Large Block of Magic Clay: an Enchanter's spell on a Large Block of Clay."
         }
        ]
       },
@@ -2398,7 +2398,7 @@
          "item": "Small Block of Magic Clay",
          "get": "cast",
          "from": "an Enchanter",
-         "note": "Made from a Large Block of Magic Clay, which an Enchanter casts on a Large Block of Clay."
+         "note": "Cut from a Large Block of Magic Clay: an Enchanter's spell on a Large Block of Clay."
         }
        ]
       },
@@ -2587,7 +2587,7 @@
          "item": "Small Block of Magic Clay",
          "get": "cast",
          "from": "an Enchanter",
-         "note": "Made from a Large Block of Magic Clay, which an Enchanter casts on a Large Block of Clay."
+         "note": "Cut from a Large Block of Magic Clay: an Enchanter's spell on a Large Block of Clay."
         }
        ]
       },
@@ -2682,7 +2682,7 @@
          "item": "Small Block of Magic Clay",
          "get": "cast",
          "from": "an Enchanter",
-         "note": "Made from a Large Block of Magic Clay, which an Enchanter casts on a Large Block of Clay."
+         "note": "Cut from a Large Block of Magic Clay: an Enchanter's spell on a Large Block of Clay."
         }
        ]
       },
@@ -2810,7 +2810,7 @@
          "item": "Small Block of Magic Clay",
          "get": "cast",
          "from": "an Enchanter",
-         "note": "Made from a Large Block of Magic Clay, which an Enchanter casts on a Large Block of Clay."
+         "note": "Cut from a Large Block of Magic Clay: an Enchanter's spell on a Large Block of Clay."
         }
        ]
       },
@@ -2924,7 +2924,7 @@
          "item": "Small Block of Magic Clay",
          "get": "cast",
          "from": "an Enchanter",
-         "note": "Made from a Large Block of Magic Clay, which an Enchanter casts on a Large Block of Clay."
+         "note": "Cut from a Large Block of Magic Clay: an Enchanter's spell on a Large Block of Clay."
         }
        ]
       },
