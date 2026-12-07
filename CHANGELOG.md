@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`Engine::moved_xp_bar` and `Engine::moved_xp_bar_saved`.** Look at a
+  bar reading carried over a level-up without marking it saved, and mark it
+  once the save has gone through, so a failed save is tried again.
+  `take_moved_xp_bar` is unchanged.
 - **`Event::Missed { count }`.** Sent on `/api/events` to a client that
   fell behind and lost `count` events, so it knows to read again what it
   keeps.

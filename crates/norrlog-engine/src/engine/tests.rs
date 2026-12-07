@@ -2423,6 +2423,52 @@ fn a_bar_reading_splits_the_gain_that_crosses_a_level() {
     assert_eq!(e.take_moved_xp_bar(), None, "once");
 }
 
+/// A carried bar stays to be saved until its caller says the save went
+/// through, and one that moved again meanwhile stays to be saved.
+#[test]
+fn a_carried_bar_is_kept_until_its_save_goes_through() {
+    let mut e = engine();
+    let ding = |e: &mut Engine, level: u32| {
+        feed(
+            e,
+            &[
+                &format!(
+                    "[Tue Jul 28 14:0{}:00 2026] You have gained a level! Welcome to level {level}!",
+                    level - 70
+                ),
+                &format!(
+                    "[Tue Jul 28 14:0{}:00 2026] You gain party experience (with a bonus)! (2.000%)",
+                    level - 70
+                ),
+            ],
+        );
+    };
+    ding(&mut e, 72);
+    e.set_xp_bar(Some(97.0));
+    ding(&mut e, 73);
+    let first = e.moved_xp_bar().expect("carried over the level");
+    assert_eq!(
+        e.moved_xp_bar(),
+        Some(first),
+        "looking does not mark it saved"
+    );
+    // The save failed: nothing is said, and it is still there to save.
+    assert_eq!(e.moved_xp_bar(), Some(first));
+    // It moved again before the save of the first went through.
+    e.set_xp_bar(Some(99.0));
+    ding(&mut e, 74);
+    let second = e.moved_xp_bar().unwrap();
+    assert_ne!(second, first);
+    e.moved_xp_bar_saved(first);
+    assert_eq!(
+        e.moved_xp_bar(),
+        Some(second),
+        "the newer one is still unsaved"
+    );
+    e.moved_xp_bar_saved(second);
+    assert_eq!(e.moved_xp_bar(), None);
+}
+
 /// Kills left goes by this level's experience per kill.
 #[test]
 fn kills_left_at_this_levels_rate() {

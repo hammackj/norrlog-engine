@@ -110,6 +110,22 @@ impl Engine {
         std::mem::take(&mut self.xp_bar_moved).then_some(self.xp_bar)
     }
 
+    /// The bar reading when it has moved on by itself and not been saved
+    /// since, without marking it saved: for a caller that marks it with
+    /// [`Engine::moved_xp_bar_saved`] only once the save has gone through,
+    /// so a failed save is tried again.
+    pub fn moved_xp_bar(&self) -> Option<Option<XpBar>> {
+        self.xp_bar_moved.then_some(self.xp_bar)
+    }
+
+    /// `saved` (from [`Engine::moved_xp_bar`]) is saved. The reading stays
+    /// to be saved if it has moved again since.
+    pub fn moved_xp_bar_saved(&mut self, saved: Option<XpBar>) {
+        if self.xp_bar == saved {
+            self.xp_bar_moved = false;
+        }
+    }
+
     /// Kills to the next level at this level's experience per kill.
     pub(super) fn kills_to_next_level(&self) -> Option<u32> {
         let r = self.exp.current_record();
