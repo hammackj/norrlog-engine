@@ -17,7 +17,9 @@
 - **`ObservedRecipe::from_report`** turns one tradeskill report into a
   bundle's observed recipes: costed rows, then a `combines` row for the
   rest made. It moved here from eqldb's export so Norrlog's bundles and
-  eqldb build them the same way.
+  eqldb build them the same way. Only what the log observed: a cost
+  taken from the recipe book becomes a `combines` row with the book's
+  skill and no components.
 
 ## 0.3.1 (2026-12-07)
 

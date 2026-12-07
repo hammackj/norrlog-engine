@@ -859,7 +859,8 @@ impl ObservedRecipe {
     /// What one character's tradeskill report says was made: a costed row
     /// for each product whose components were seen going in, and a
     /// `combines` row (costed 0) for everything else made, in a stable
-    /// order. Successes, failures and skill-ups come from the report's
+    /// order. Only what the log observed: a cost the report took from the
+    /// recipe book becomes a `combines` row, keeping the book's skill. Successes, failures and skill-ups come from the report's
     /// crafts, matched on product and skill, case aside: Water Flask comes
     /// out of Brewing and out of Pottery, and the two stay apart.
     ///
@@ -886,6 +887,24 @@ impl ObservedRecipe {
             let k = key(&c.item, &skill);
             let (successes, failures, skill_ups) = attempts.get(&k).copied().unwrap_or_default();
             costed.insert(k);
+            // Components from the recipe book are not an observation: the
+            // site has the book already. What the log saw is the combines,
+            // under the skill the book gave.
+            if c.basis != crate::tradeskill::CostBasis::Observed {
+                out.push(ObservedRecipe {
+                    product: c.item.clone(),
+                    skill,
+                    basis: "combines".into(),
+                    combines: successes + failures,
+                    costed: 0,
+                    successes,
+                    failures,
+                    skill_ups,
+                    components: Vec::new(),
+                    unpriced: Vec::new(),
+                });
+                continue;
+            }
             out.push(ObservedRecipe {
                 product: c.item.clone(),
                 skill,
@@ -1008,6 +1027,39 @@ mod observed_recipe_tests {
                 ("Water Flask", "Pottery", "combines", 3, 0),
             ]
         );
+        // A book-costed product keeps the book's skill (the craft took it
+        // from the book too) but none of the book's components.
+        report.crafts.push(craft("Ant's Potion", Some("Alchemy"), 1, 0, 0));
+        report.costs.push(RecipeCost {
+            item: "Ant's Potion".into(),
+            skill: Some("Alchemy".into()),
+            basis: CostBasis::Recipe,
+            unit_copper: 0,
+            total_copper: 0,
+            components: vec![CostComponent {
+                item: "Sumbul".into(),
+                per_combine: 1.0,
+                seen_in: 0,
+                copper: 0,
+            }],
+            costed: 0,
+            combines: 1,
+            unpriced: vec![],
+        });
+        let ant = ObservedRecipe::from_report(&report)
+            .into_iter()
+            .filter(|r| r.product == "Ant's Potion")
+            .collect::<Vec<_>>();
+        assert_eq!(ant.len(), 1, "one row, not a book row and a craft row");
+        assert_eq!(
+            (ant[0].skill.as_str(), ant[0].basis.as_str()),
+            ("Alchemy", "combines")
+        );
+        assert_eq!(
+            (ant[0].combines, ant[0].costed, ant[0].successes),
+            (1, 0, 1)
+        );
+        assert!(ant[0].components.is_empty());
         // Counts matched on product and skill, case aside.
         assert_eq!(
             (rows[0].successes, rows[0].failures, rows[0].skill_ups),
