@@ -94,26 +94,62 @@ pub struct Recipe {
     pub notes: Vec<String>,
 }
 
+/// A recipe book. Read one with [`RecipeBook::parse`] or any Serde
+/// deserializer; both build the same book, with the tools lowercased and the
+/// product index made.
+///
+/// The fields are public to read. After changing `tools` or `recipes` in
+/// place, call [`RecipeBook::reindex`], or the lookups answer for the book
+/// as it was.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(from = "RecipeBookWire")]
 pub struct RecipeBook {
-    #[serde(default)]
     pub note: String,
     /// Items a combine returns rather than produces, lowercased on load.
-    #[serde(default)]
     pub tools: Vec<String>,
-    #[serde(default)]
     pub recipes: Vec<Recipe>,
     /// Product key -> tradeskill, for products whose recipes agree on one.
     #[serde(skip)]
     skill_by_product: HashMap<String, String>,
 }
 
+/// A recipe book as written, before it is normalised and indexed.
+#[derive(Deserialize)]
+struct RecipeBookWire {
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    tools: Vec<String>,
+    #[serde(default)]
+    recipes: Vec<Recipe>,
+}
+
+impl From<RecipeBookWire> for RecipeBook {
+    fn from(w: RecipeBookWire) -> Self {
+        let mut b = RecipeBook {
+            note: w.note,
+            tools: w.tools,
+            recipes: w.recipes,
+            skill_by_product: HashMap::new(),
+        };
+        b.reindex();
+        b
+    }
+}
+
 impl RecipeBook {
     pub fn parse(json: &str) -> serde_json::Result<Self> {
-        let mut b: RecipeBook = serde_json::from_str(json)?;
-        b.tools = b.tools.iter().map(|t| t.to_lowercase()).collect();
-        b.index();
-        Ok(b)
+        serde_json::from_str(json)
+    }
+
+    /// Bring the lookups up to date with `tools` and `recipes` after they
+    /// were changed in place: lowercase the tools and rebuild the product
+    /// index.
+    pub fn reindex(&mut self) {
+        for t in &mut self.tools {
+            *t = t.to_lowercase();
+        }
+        self.index();
     }
 
     /// Build the product -> skill index.
@@ -192,7 +228,7 @@ impl RecipeBook {
             }
         }
         self.recipes.extend(other.recipes);
-        self.index();
+        self.reindex();
     }
 
     /// The tradeskill that makes this item, when the book knows it.
@@ -358,5 +394,49 @@ mod tests {
             .unwrap();
         assert_eq!((c[0].qty, c[0].vendor), (1, false));
         assert_eq!((c[1].qty, c[1].vendor), (4, true));
+    }
+
+    /// A book read through Serde rather than `parse` is the same book: it
+    /// used to come back with no index, so `skill_for` and `products` knew
+    /// nothing, and tools kept their case.
+    #[test]
+    fn a_book_read_through_serde_answers_like_a_parsed_one() {
+        let json = r#"{"tools":["Smithing Chisel"],"recipes":[
+            {"product":"Water Flask","skill":"Brewing"}]}"#;
+        let parsed = RecipeBook::parse(json).unwrap();
+        let plain: RecipeBook = serde_json::from_str(json).unwrap();
+        let again: RecipeBook =
+            serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+        for b in [&parsed, &plain, &again] {
+            assert_eq!(b.skill_for("water flask"), Some("Brewing"));
+            assert_eq!(
+                b.products().collect::<Vec<_>>(),
+                [("water flask", "Brewing")]
+            );
+            assert!(b.is_tool("Smithing Chisel"));
+            assert_eq!(b.tools, ["smithing chisel"]);
+        }
+    }
+
+    /// Changed in place, a book answers for the change once reindexed.
+    #[test]
+    fn a_book_changed_in_place_is_reindexed() {
+        let mut b = RecipeBook::parse(r#"{"recipes":[{"product":"X","skill":"Baking"}]}"#).unwrap();
+        b.recipes[0].skill = "Brewing".into();
+        b.recipes.push(Recipe {
+            product: "Y".into(),
+            skill: "Pottery".into(),
+            game: Game::EverQuest,
+            yields: None,
+            trivial: None,
+            containers: Vec::new(),
+            components: None,
+            notes: Vec::new(),
+        });
+        b.tools.push("Spit".into());
+        b.reindex();
+        assert_eq!(b.skill_for("x"), Some("Brewing"));
+        assert_eq!(b.skill_for("y"), Some("Pottery"));
+        assert!(b.is_tool("spit"));
     }
 }

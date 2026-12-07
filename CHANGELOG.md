@@ -67,6 +67,11 @@
   offered to that NPC. `SkyTracker::on_offer`, `questline::Evidence::on_offer`
   and `NpcTracker::on_offer` take the NPC first;
   `Evidence::on_trade_complete` takes it too. Each has a new `clear_offers`.
+- **A recipe book read through Serde is a whole book.** Deserializing a
+  `RecipeBook` (not only `RecipeBook::parse`) now lowercases its tools and
+  builds the product index, so `skill_for` and `products` answer after a
+  round trip. `RecipeBook::reindex` is new: call it after changing
+  `tools` or `recipes` in place.
 - **The pid file's start time is checked, not skipped.** On Linux,
   `pidfile::holder` returns a pid only when the process's start time can
   be read again and matches the one recorded; a start time it cannot read
