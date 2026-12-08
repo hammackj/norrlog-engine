@@ -356,23 +356,20 @@ impl Settled {
                     kills: moves.times(),
                     game: tag(self.game),
                 }),
-                FactionCause::TurnIn { npc, item } => turnins.push(FactionTurnIn {
-                    npc: npc.clone(),
-                    item: item.clone(),
-                    faction: faction_name.clone(),
-                    adjustments,
-                    offered: f
-                        .offered
-                        .get(&(npc.clone(), item.clone()))
-                        .copied()
-                        .unwrap_or(0),
-                    handins: f
-                        .handins
-                        .get(&(npc.clone(), item.clone()))
-                        .copied()
-                        .unwrap_or(0),
-                    game: tag(self.game),
-                }),
+                FactionCause::TurnIn { npc, item } => {
+                    // The cause keeps the game's spelling; the counts are
+                    // kept under the folded names.
+                    let key = (npc.trim().to_lowercase(), item.trim().to_lowercase());
+                    turnins.push(FactionTurnIn {
+                        npc: npc.clone(),
+                        item: item.clone(),
+                        faction: faction_name.clone(),
+                        adjustments,
+                        offered: f.offered.get(&key).copied().unwrap_or(0),
+                        handins: f.handins.get(&key).copied().unwrap_or(0),
+                        game: tag(self.game),
+                    })
+                }
             }
         }
         FactionReport {
@@ -653,6 +650,26 @@ mod tests {
             e.push_line(line);
         }
         e
+    }
+
+    /// A hand-in's counts reach the report under the game's spelling, though
+    /// they are counted under the folded names.
+    #[test]
+    fn a_hand_in_reports_its_counts() {
+        let e = engine_over(
+            "[Thu Jul 30 11:00:00 2026] You offered 2 Metal Bits to Crusader Vellin.\n\
+             [Thu Jul 30 11:00:01 2026] Crusader Vellin says, 'Thank you.'\n\
+             [Thu Jul 30 11:00:02 2026] Your faction standing with New Sebilisian Expedition has been adjusted by 10.\n\
+             [Thu Jul 30 11:00:03 2026] You gain experience! (0.100%)\n",
+        );
+        let r = e.record_reports("eqlog_Tharn_test");
+        let t = &r.faction.turnins;
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!(
+            (t[0].npc.as_str(), t[0].item.as_str()),
+            ("Crusader Vellin", "Metal Bits")
+        );
+        assert_eq!((t[0].offered, t[0].handins), (2, 1));
     }
 
     /// The dispatch reaches every collector, and the reports come back under

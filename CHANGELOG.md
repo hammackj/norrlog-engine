@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A turn-in's offer and hand-in counts are reported.** The faction
+  report looked them up under the game's spelling ("Crusader Vellin")
+  while they were counted under the folded one ("crusader vellin"), so
+  every turn-in said offered 0, handed in 0.
 - **The incoming damage report shows one row per attacker.** A creature
   named at the start of a line in one fight ("A giant hits YOU") and
   mid-line in another ("You slash a giant") was two rows; they are now
