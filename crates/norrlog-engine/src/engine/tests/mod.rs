@@ -8,6 +8,8 @@ mod live_clock;
 mod loot;
 mod persistence;
 mod progress;
+mod reports;
+mod snapshot;
 
 fn engine() -> Engine {
     Engine::new("Tharn".to_string(), SpellDb::empty())

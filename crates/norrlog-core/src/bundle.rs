@@ -2600,6 +2600,80 @@ mod sender_tests {
         let e = doc.check_sender("").unwrap_err().to_string();
         assert!(e.contains("names no contributor"), "{e}");
     }
+
+    /// A newer document than this build reads is refused whole, and the
+    /// current and older versions pass.
+    #[test]
+    fn a_bundle_from_a_newer_format_is_refused() {
+        let mut doc = Bundle::new("Rivont", 1_788_000_000);
+        doc.check_version().unwrap();
+        doc.bundle_version = 1;
+        doc.check_version().unwrap();
+        doc.bundle_version = BUNDLE_VERSION + 1;
+        let e = doc.check_version().unwrap_err().to_string();
+        assert!(
+            e.contains(&format!("version {}", BUNDLE_VERSION + 1)),
+            "{e}"
+        );
+        assert!(e.contains("upgrade"), "{e}");
+    }
+
+    /// The site's own game passes under any of its names; the other game,
+    /// a name nobody knows, and no name at all are each refused, and say
+    /// which of the three it was.
+    #[test]
+    fn only_the_sites_own_game_is_accepted() {
+        let mut doc = Bundle::new("Rivont", 1_788_000_000);
+        for ok in [SITE_GAME.slug(), "eql", "  Legends  ", "EverQuest_Legends"] {
+            doc.game = ok.into();
+            doc.check_game()
+                .unwrap_or_else(|e| panic!("{ok:?} is this site's game: {e}"));
+        }
+
+        doc.game = "classic".into();
+        let e = doc.check_game().unwrap_err().to_string();
+        assert!(e.contains("describes EverQuest,"), "{e}");
+        assert!(e.contains(&format!("holds {}", SITE_GAME.label())), "{e}");
+
+        doc.game = "unknown".into();
+        let e = doc.check_game().unwrap_err().to_string();
+        assert!(e.contains("describes unknown game"), "{e}");
+
+        doc.game = "everquest 2".into();
+        let e = doc.check_game().unwrap_err().to_string();
+        assert!(e.contains("not a game this knows"), "{e}");
+        assert!(e.contains(SITE_GAME.slug()), "{e}");
+
+        doc.game = "   ".into();
+        let e = doc.check_game().unwrap_err().to_string();
+        assert!(e.contains("does not say which game"), "{e}");
+    }
+
+    /// The census counts each section, and the pages inside the books.
+    #[test]
+    fn the_summary_counts_what_the_bundle_holds() {
+        let empty = Bundle::new("Rivont", 1_788_000_000).generated_by("norrlog-test 0.0.1");
+        assert_eq!(empty.generator, "norrlog-test 0.0.1");
+        let s = empty.summary();
+        assert!(s.starts_with("0 drops, 0 kill tallies"), "{s}");
+        assert!(s.ends_with("0 logs"), "{s}");
+
+        let mut v = serde_json::to_value(&empty).unwrap();
+        v["achievements"] = serde_json::json!([{"name": "Grub Hunter"}]);
+        let doc: Bundle = serde_json::from_value(v).unwrap();
+        assert_eq!(doc.achievements[0].window_order, -1, "a log knows no order");
+    }
+
+    /// A roster zone is from the achievement list unless it says otherwise.
+    #[test]
+    fn a_roster_zone_defaults_to_the_achievement_list() {
+        let z: RosterZone = serde_json::from_str(r#"{"zone": "Mossy Hollow"}"#).unwrap();
+        assert!(z.from_achievement);
+        assert!(!z.bestiary);
+        let z: RosterZone =
+            serde_json::from_str(r#"{"zone": "Mossy Hollow", "from_achievement": false}"#).unwrap();
+        assert!(!z.from_achievement);
+    }
 }
 
 #[cfg(test)]
@@ -2802,6 +2876,32 @@ mod read_limit_tests {
         // At the limit it is read (and then fails as JSON, not as size).
         let e = read_identified_within(&path, 100).unwrap_err();
         assert!(!e.to_string().contains("byte limit"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A bundle read off disk comes back with the digest of the bytes read,
+    /// which is the same id the bytes give directly, and changes with them.
+    #[test]
+    fn a_bundle_read_off_disk_is_named_by_its_bytes() {
+        let dir = std::env::temp_dir().join(format!("norrlog-bundle-id-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.json");
+        let bytes = serde_json::to_vec(&Bundle::new("Rivont", 1_788_000_000)).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+
+        let (doc, id) = read_identified(&path).unwrap();
+        assert_eq!(doc.contributor, "Rivont");
+        assert_eq!(id, bundle_id(&bytes));
+        assert_eq!(id.len(), 16);
+        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+
+        // One more space is another bundle.
+        let mut spaced = bytes.clone();
+        spaced.push(b' ');
+        assert_ne!(bundle_id(&spaced), id);
+
+        let e = read_identified(&dir.join("missing.json")).unwrap_err();
+        assert!(e.to_string().contains("reading"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

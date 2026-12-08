@@ -224,6 +224,149 @@ mod tests {
         );
         assert!(c.seen()["noxious spider"].rare);
     }
+
+    /// Feed `text` to one observer, as the export does.
+    fn run<O: Observer>(mut o: O, text: &str) -> O {
+        let mut feed = Feed::new("Tharn", Game::EverQuestLegends);
+        {
+            let mut subs: Vec<&mut dyn Observer> = vec![&mut o];
+            feed.read(std::io::BufReader::new(text.as_bytes()), &mut subs)
+                .unwrap();
+        }
+        o
+    }
+
+    /// A report names the collector that saw something, so no two may
+    /// share a name, and none may be blank.
+    #[test]
+    fn every_collector_has_a_name_of_its_own() {
+        let all: Vec<Box<dyn Observer>> = vec![
+            Box::new(ConsiderCollector::new()),
+            Box::new(FactionCollector::new()),
+            Box::new(PlayerCollector::new()),
+            Box::new(SkillCollector::new()),
+            Box::new(MarkerCollector::new()),
+            Box::new(CombatCollector::new("Tharn", Game::EverQuest)),
+            Box::new(TradeCollector::new(Game::EverQuest)),
+            Box::new(QuestCollector::new()),
+            Box::new(AaCollector::new()),
+            Box::new(SpotCollector::new()),
+            Box::new(ForageCollector::new()),
+            Box::new(CoinCollector::new()),
+        ];
+        let names: std::collections::BTreeSet<&str> = all.iter().map(|o| o.name()).collect();
+        assert_eq!(names.len(), all.len(), "{names:?}");
+        assert!(names.iter().all(|n| !n.trim().is_empty()));
+    }
+
+    /// Each rung is kept as stated, with the running spend per ability,
+    /// and a toggle's two halves climb one ladder rather than two.
+    #[test]
+    fn the_aa_ladder_keeps_every_rung_and_a_running_spend() {
+        let c = run(
+            AaCollector::default(),
+            "[Tue Jul 28 15:00:00 2026] You have gained 3 ability point(s)!  You now have 3 ability point(s).\n\
+             [Tue Jul 28 15:01:00 2026] You have gained the ability \"Quiet Stride\" at a cost of 1 ability point.\n\
+             [Tue Jul 28 15:02:00 2026] You have improved Quiet Stride 2 at a cost of 2 ability points.\n\
+             [Tue Jul 28 15:03:00 2026] You have improved Ember Hymn: Enabled 1 at a cost of 3 ability points.\n\
+             [Tue Jul 28 15:04:00 2026] You have improved Ember Hymn: Disabled 2 at a cost of 0 ability points.\n\
+             [Tue Jul 28 15:05:00 2026] You have gained an ability point!  You now have 1 ability point(s).\n",
+        );
+        let rungs: Vec<_> = c
+            .ladder()
+            .iter()
+            .map(|s| (s.ability.as_str(), s.client_rank, s.cost, s.spent_so_far))
+            .collect();
+        assert_eq!(
+            rungs,
+            [
+                ("Quiet Stride", 1, 1, 1),
+                ("Quiet Stride", 2, 2, 3),
+                ("Ember Hymn", 1, 3, 3),
+                ("Ember Hymn", 2, 0, 3),
+            ]
+        );
+        assert_eq!(c.earned(), 4, "three, then the wording with no number");
+        assert_eq!(c.unspent(), 1, "the client's own figure, not a subtraction");
+        let mut bought: Vec<_> = c
+            .purchases()
+            .into_iter()
+            .map(|p| (p.ability, p.spent))
+            .collect();
+        bought.sort();
+        assert_eq!(
+            bought,
+            [
+                ("Ember Hymn".to_string(), 3),
+                ("Quiet Stride".to_string(), 3)
+            ]
+        );
+    }
+
+    /// An empty log has no rungs and has earned nothing.
+    #[test]
+    fn an_aa_collector_that_saw_nothing_reports_nothing() {
+        let c = run(AaCollector::new(), "");
+        assert!(c.ladder().is_empty());
+        assert!(c.purchases().is_empty());
+        assert_eq!((c.earned(), c.unspent()), (0, 0));
+    }
+
+    /// The trade collector stamps the game on the report and sees every
+    /// tradeskill line: combines both ways, components, prices bought and
+    /// quoted, and recipes learned.
+    #[test]
+    fn the_trade_collector_reads_a_crafting_session() {
+        let c = run(
+            TradeCollector::new(Game::EverQuestLegends),
+            "[Tue Jul 28 16:00:00 2026] You have entered Brellmoor.\n\
+             [Tue Jul 28 16:00:01 2026] Pemmick Sallow told you, 'That'll be 3 silver for the Jug of Sweetwater.'\n\
+             [Tue Jul 28 16:00:02 2026] You purchased 4 Jug of Sweetwater from Pemmick Sallow for 1 platinum, 2 silver.\n\
+             [Tue Jul 28 16:00:10 2026] Consumed 1 x Jug of Sweetwater (leaving 3) from your Mixing Bowl.\n\
+             [Tue Jul 28 16:00:10 2026] You have fashioned the items together to create something new: Fizzwick Ale.\n\
+             [Tue Jul 28 16:00:20 2026] You lacked the skills to fashion Fizzwick Ale.\n\
+             [Tue Jul 28 16:00:30 2026] You have learned the recipe Fizzwick Ale!\n\
+             [Tue Jul 28 16:00:31 2026] You have learned the recipe Fizzwick Ale!\n",
+        );
+        let r = c.report();
+        assert_eq!(r.game, Game::EverQuestLegends, "the tag is stamped on");
+        let ale = r.crafts.iter().find(|x| x.item == "Fizzwick Ale").unwrap();
+        assert_eq!((ale.successes, ale.failures, ale.attempts()), (1, 1, 2));
+        assert_eq!((r.total_successes, r.total_failures), (1, 1));
+        let jug = r
+            .components
+            .iter()
+            .find(|x| x.item == "Jug of Sweetwater")
+            .unwrap();
+        assert_eq!((jug.used, jug.remaining), (1, Some(3)));
+        let price = r
+            .prices
+            .iter()
+            .find(|p| p.item == "Jug of Sweetwater")
+            .unwrap();
+        assert_eq!(price.unit_copper, 255, "four for 1,020 copper is 255 each");
+        assert_eq!(price.bought, 4);
+        assert_eq!(price.quoted, 1);
+        assert_eq!(
+            r.recipes_learned
+                .iter()
+                .filter(|l| l.recipe == "Fizzwick Ale")
+                .count(),
+            1,
+            "learning it twice is one recipe"
+        );
+    }
+
+    /// A collector with a book behind it still tags the game it was given,
+    /// not the book's.
+    #[test]
+    fn a_trade_collector_with_a_book_keeps_its_own_game() {
+        let book = crate::recipe::RecipeBook::embedded();
+        let c = run(TradeCollector::with_book(Game::EverQuest, book), "");
+        let r = c.report();
+        assert_eq!(r.game, Game::EverQuest);
+        assert!(r.crafts.is_empty() && r.prices.is_empty());
+    }
 }
 
 /// What a faction adjustment was for: a creature killed, or something handed in.
@@ -703,6 +846,112 @@ mod faction_tests {
         );
         assert!(c.moves().is_empty(), "{:?}", c.moves());
         assert_eq!(c.bursts, 0);
+    }
+
+    /// A burst nothing claims within the lookahead is counted, not guessed
+    /// at, and a kill after the wait does not reach back for it.
+    #[test]
+    fn a_burst_no_death_follows_is_unattributed() {
+        let mut text = String::from(
+            "[Thu Jul 30 11:00:00 2026] You have entered West Commonlands.\n\
+             [Thu Jul 30 11:00:00 2026] Your faction standing with Ashen Order has been adjusted by -2.\n",
+        );
+        for s in 1..=LOOKAHEAD {
+            text.push_str(&format!(
+                "[Thu Jul 30 11:00:{s:02} 2026] You gain experience! (0.010%)\n"
+            ));
+        }
+        text.push_str("[Thu Jul 30 11:00:30 2026] You have slain a mossy grub!\n");
+        let c = collect(&text);
+        assert_eq!(c.bursts, 1);
+        assert_eq!(c.unattributed, 1);
+        assert_eq!(c.to_kill, 0, "the kill came after the wait ran out");
+        assert!(c.moves().is_empty(), "{:?}", c.moves());
+    }
+
+    /// One line short of the lookahead, the kill still takes the burst.
+    #[test]
+    fn a_kill_inside_the_lookahead_takes_the_burst() {
+        let mut text = String::from(
+            "[Thu Jul 30 11:00:00 2026] You have entered West Commonlands.\n\
+             [Thu Jul 30 11:00:00 2026] Your faction standing with Ashen Order has been adjusted by -2.\n",
+        );
+        for s in 1..LOOKAHEAD {
+            text.push_str(&format!(
+                "[Thu Jul 30 11:00:{s:02} 2026] You gain experience! (0.010%)\n"
+            ));
+        }
+        text.push_str("[Thu Jul 30 11:00:30 2026] You have slain a mossy grub!\n");
+        let c = collect(&text);
+        assert_eq!((c.to_kill, c.unattributed), (1, 0));
+        assert_eq!(c.creature_display("mossy grub"), Some("mossy grub"));
+        assert_eq!(c.zone_display("west commonlands"), Some("West Commonlands"));
+    }
+
+    /// The lookahead ending settles a burst on an offer still standing, and
+    /// the cause carries the names as the client printed them.
+    #[test]
+    fn a_wait_that_runs_out_settles_on_the_open_offer() {
+        let mut text = String::from(
+            "[Thu Jul 30 11:00:00 2026] You offered 2 Brindle Pelt to Warden Osk.\n\
+             [Thu Jul 30 11:00:01 2026] Your faction standing with Hollow Reeds has been adjusted by 7.\n",
+        );
+        for s in 2..=LOOKAHEAD + 2 {
+            text.push_str(&format!(
+                "[Thu Jul 30 11:00:{s:02} 2026] You gain experience! (0.010%)\n"
+            ));
+        }
+        let c = collect(&text);
+        assert_eq!(c.to_turnin, 1);
+        let cause = FactionCause::TurnIn {
+            npc: "Warden Osk".into(),
+            item: "Brindle Pelt".into(),
+        };
+        assert_eq!(c.moves()[&(cause, "Hollow Reeds".into())].times(), 1);
+    }
+
+    /// An offer older than the turn-in window does not claim a burst.
+    #[test]
+    fn a_stale_offer_does_not_claim_a_burst() {
+        let c = collect(
+            "[Thu Jul 30 11:00:00 2026] You offered 1 Brindle Pelt to Warden Osk.\n\
+             [Thu Jul 30 11:10:00 2026] Your faction standing with Hollow Reeds has been adjusted by 7.\n",
+        );
+        assert_eq!((c.to_turnin, c.unattributed), (0, 1));
+    }
+
+    /// Two bursts separated by one other line: the older is settled rather
+    /// than overwritten, and the newer goes to the death that follows.
+    #[test]
+    fn a_second_burst_settles_the_first_rather_than_losing_it() {
+        let c = collect(
+            "[Thu Jul 30 11:00:00 2026] You have entered West Commonlands.\n\
+             [Thu Jul 30 11:00:01 2026] Your faction standing with Ashen Order has been adjusted by -2.\n\
+             [Thu Jul 30 11:00:02 2026] You gain experience! (0.010%)\n\
+             [Thu Jul 30 11:00:03 2026] Your faction standing with Hollow Reeds has been adjusted by 3.\n\
+             [Thu Jul 30 11:00:04 2026] You have slain a mossy grub!\n",
+        );
+        assert_eq!(c.bursts, 2);
+        assert_eq!((c.to_kill, c.unattributed), (1, 1));
+        let factions: Vec<_> = c.moves().keys().map(|(_, f)| f.as_str()).collect();
+        assert_eq!(factions, ["Hollow Reeds"]);
+    }
+
+    /// A creature that moves a faction by different amounts keeps both
+    /// readings, and `times` counts them all.
+    #[test]
+    fn varying_adjustments_are_kept_apart_and_counted_together() {
+        let c = collect(&format!(
+            "{KILL}{}",
+            KILL.replace("adjusted by 5", "adjusted by 4")
+        ));
+        let cause = FactionCause::Kill {
+            creature: "orc pawn".into(),
+            zone: "west commonlands".into(),
+        };
+        let m = &c.moves()[&(cause, "Ashen Order".into())];
+        assert_eq!(m.amounts.len(), 2);
+        assert_eq!(m.times(), 2);
     }
 }
 
@@ -1654,6 +1903,84 @@ mod marker_tests {
         assert_eq!(c.markers().len(), 2, "both visits are kept as observations");
         assert_eq!(c.spawn_points(15.0).len(), 1, "and are one spawn point");
     }
+
+    /// Every heading the macros write, and one nobody taught it: that is a
+    /// place, not a refusal.
+    #[test]
+    fn an_eqldb_heading_names_the_kind() {
+        assert_eq!(eqldb_tag("Mark NPC"), (MarkerKind::Npc, None));
+        assert_eq!(
+            eqldb_tag("Object : Loom"),
+            (MarkerKind::Object, Some("Loom".to_string()))
+        );
+        assert_eq!(eqldb_tag("Quest Location"), (MarkerKind::Quest, None));
+        assert_eq!(
+            eqldb_tag("Zone Line : North Gate"),
+            (MarkerKind::Zone, Some("North Gate".to_string()))
+        );
+        assert_eq!(eqldb_tag("  Bindstone  "), (MarkerKind::Place, None));
+        // A colon with nothing after it names nothing.
+        assert_eq!(eqldb_tag("Object :  "), (MarkerKind::Object, None));
+    }
+
+    /// The word each kind is filed under on the site; an object is a
+    /// crafting station, so it is `craft`.
+    #[test]
+    fn each_kind_has_its_word() {
+        let words: Vec<_> = [
+            MarkerKind::Npc,
+            MarkerKind::Zone,
+            MarkerKind::Object,
+            MarkerKind::Quest,
+            MarkerKind::Place,
+        ]
+        .into_iter()
+        .map(MarkerKind::word)
+        .collect();
+        assert_eq!(words, ["npc", "zone", "craft", "quest", "place"]);
+    }
+
+    /// The macro's payload lines say what the thing is; plain text says
+    /// nothing and leaves the tag's kind alone.
+    #[test]
+    fn a_payload_classifies_only_what_it_states() {
+        assert_eq!(
+            payload("QUEST_LOCATION: Sunken Shrine"),
+            ("Sunken Shrine".to_string(), Some(MarkerKind::Quest))
+        );
+        assert_eq!(
+            payload("zone line: to the marsh"),
+            (
+                "zone line: to the marsh".to_string(),
+                Some(MarkerKind::Zone)
+            )
+        );
+        assert_eq!(payload("Old Well"), ("Old Well".to_string(), None));
+    }
+
+    /// A block left open past its window is closed, so a `/loc` typed much
+    /// later is not pinned to the thing named at the top.
+    #[test]
+    fn a_block_closes_when_its_window_runs_out() {
+        let mut text = String::from(
+            "[Thu Aug 13 18:10:21 2026] You say, '--EQLCartographer--Guard'\n\
+             [Thu Aug 13 18:10:21 2026] You say, 'Hail, Wexley Brannoch'\n",
+        );
+        for _ in 0..BLOCK_WINDOW {
+            text.push_str("[Thu Aug 13 18:10:22 2026] You gain experience! (0.010%)\n");
+        }
+        text.push_str("[Thu Aug 13 18:12:00 2026] Your Location is 1.0, 2.0, 3.0\n");
+        let c = markers(&text);
+        assert!(c.markers().is_empty(), "{:?}", c.markers());
+        assert_eq!(c.blocks_without_a_position, 1);
+    }
+
+    /// A consider of something other than the named thing gives it no level.
+    #[test]
+    fn a_consider_of_another_creature_is_not_the_markers_level() {
+        let c = markers(&BLOCK.replace("Andad Filla glowers", "A passing gnat glowers"));
+        assert_eq!(c.markers()[0].level, None);
+    }
 }
 
 /// Drops, kills and the bestiary — the three the killing-blow rule ties together.
@@ -2577,6 +2904,40 @@ mod spot_tests {
         );
         assert_eq!(got.len(), 1, "{got:?}");
     }
+
+    /// Changing zone drops a kill still waiting for its `/loc`: the next
+    /// position is in another zone and says nothing about the corpse.
+    #[test]
+    fn a_zone_change_forgets_the_kill_awaiting_a_position() {
+        let got = spots(
+            "\
+[Wed Aug 19 10:00:00 2026] You have entered Befallen.
+[Wed Aug 19 10:00:01 2026] [50 WAR] Tharn (Ogre) ZONE: Befallen (befallen)
+[Wed Aug 19 10:00:10 2026] You have slain a decaying skeleton!
+[Wed Aug 19 10:00:11 2026] You have entered West Commonlands.
+[Wed Aug 19 10:00:12 2026] Your Location is 100.00, 100.00, 0.00
+[Wed Aug 19 10:01:10 2026] You have slain a mossy grub!
+[Wed Aug 19 10:01:11 2026] Your Location is 5.00, 6.00, 0.00
+",
+        );
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].name, "mossy grub");
+        assert_eq!(got[0].zone, "West Commonlands");
+        assert_eq!(got[0].zone_short, "", "the old zone's shortname is cleared");
+    }
+
+    /// A kill someone else made is not where you stood.
+    #[test]
+    fn another_players_kill_gives_no_spot() {
+        let got = spots(
+            "\
+[Wed Aug 19 10:00:00 2026] You have entered Befallen.
+[Wed Aug 19 10:00:10 2026] Grix has slain a decaying skeleton!
+[Wed Aug 19 10:00:11 2026] Your Location is 100.00, 100.00, 0.00
+",
+        );
+        assert!(got.is_empty(), "{got:?}");
+    }
 }
 
 /// What one zone yields to forage, folded across a log.
@@ -2762,6 +3123,19 @@ mod forage_tests {
         assert_eq!(items["Fruit"], 1);
         assert_eq!(c.zones().len(), 2);
     }
+
+    /// A forage before any zone was announced is counted apart, not filed
+    /// under a guess.
+    #[test]
+    fn a_forage_before_any_zone_is_homeless() {
+        let c = run(
+            "[Mon Aug 03 00:00:02 2026] You have scrounged up Berries.\n\
+                     [Mon Aug 03 00:00:04 2026] You fail to locate any food nearby.\n",
+        );
+        assert_eq!(c.homeless, 2);
+        assert!(c.zones().is_empty());
+        assert!(c.items().is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -2912,6 +3286,32 @@ mod combat_tests {
             "{:?}",
             r.npcs
         );
+    }
+
+    /// Misses and avoided swings at you go on the creature's melee record;
+    /// the same at somebody else do not, and its killing blow on you is
+    /// counted against it.
+    #[test]
+    fn swings_at_you_are_counted_and_swings_at_others_are_not() {
+        let c = run("\
+[Tue Jul 28 14:00:00 2026] You have entered The Field of Bone.
+[Tue Jul 28 14:00:01 2026] A cave bear tries to hit YOU, but misses!
+[Tue Jul 28 14:00:02 2026] A cave bear tries to bite YOU, but YOU dodge!
+[Tue Jul 28 14:00:03 2026] A cave bear hits YOU for 30 points of damage.
+[Tue Jul 28 14:00:04 2026] A cave bear tries to hit Grix, but misses!
+[Tue Jul 28 14:00:05 2026] A cave bear tries to bite Grix, but Grix dodges!
+[Tue Jul 28 14:00:06 2026] You have been slain by a cave bear!
+");
+        let r = c.bestiary().report();
+        let bear = r
+            .npcs
+            .iter()
+            .find(|n| n.key == "cave bear")
+            .unwrap_or_else(|| panic!("{:?}", r.npcs));
+        let m = &bear.melee[0];
+        assert_eq!((m.swings, m.hits, m.misses, m.avoided), (3, 1, 1, 1));
+        assert_eq!(bear.deaths_to_it, 1);
+        assert_eq!(bear.kills, 0, "dying to it is not killing it");
     }
 }
 
@@ -3102,5 +3502,17 @@ mod coin_tests {
         );
         assert_eq!(c.totals()[&(day + 1, pov, CoinKind::Corpse)].copper, 1_000);
         assert_eq!(c.income_since(0), 15_034, "spending is not income");
+    }
+
+    /// Each kind reads back from the word it is stored as, and nothing
+    /// else reads as a kind.
+    #[test]
+    fn a_coin_kind_round_trips_through_its_word() {
+        for k in CoinKind::ALL {
+            assert_eq!(CoinKind::parse(k.as_str()), Some(k));
+        }
+        assert_eq!(CoinKind::parse("Corpse"), None, "stored lower-case");
+        assert_eq!(CoinKind::parse(""), None);
+        assert!(CoinKind::Corpse.income() && !CoinKind::Spent.income());
     }
 }

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The incoming damage report shows one row per attacker.** A creature
+  named at the start of a line in one fight ("A giant hits YOU") and
+  mid-line in another ("You slash a giant") was two rows; they are now
+  one, under the first spelling seen.
+- **More tests.** Line coverage went from 90.6% to 93.6%: the reports
+  (from 58% to 99%), the engine's snapshot and refusals, rare log lines,
+  fight edges, the collectors and bundles.
 - **A long log's whole read no longer slows down as it goes.** The class
   panel asked for the played class on every line, and with the spell
   file loaded that tallied every piece of class evidence seen so far,

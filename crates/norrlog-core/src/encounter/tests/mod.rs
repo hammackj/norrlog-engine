@@ -4,6 +4,7 @@ use super::*;
 use crate::parser::Parser;
 
 mod attribution;
+mod edges;
 mod lifecycle;
 mod timelines;
 

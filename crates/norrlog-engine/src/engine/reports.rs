@@ -12,6 +12,7 @@ impl Engine {
         let mut by_kind: HashMap<String, (u64, u64, u64)> = HashMap::new();
         let mut by_ability: HashMap<String, (u64, u64, u64)> = HashMap::new();
         let mut by_source: HashMap<String, (u64, u64, u64)> = HashMap::new();
+        let mut source_names: HashMap<String, String> = HashMap::new();
         let mut r = IncomingReport {
             encounter_id,
             ..Default::default()
@@ -58,8 +59,15 @@ impl Engine {
                     r.biggest_hit_from = Some(k.clone());
                 }
             }
+            // One creature is "A giant" in one fight and "a giant" in
+            // another, by where its name fell in a line: fold on casing,
+            // showing the first spelling seen.
             for (k, v) in &you.damage_taken_by_source {
-                by_source.entry(k.clone()).or_default().0 += v;
+                let name = source_names
+                    .entry(k.to_lowercase())
+                    .or_insert_with(|| k.clone())
+                    .clone();
+                by_source.entry(name).or_default().0 += v;
             }
         }
 

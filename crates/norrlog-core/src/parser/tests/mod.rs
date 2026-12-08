@@ -8,6 +8,7 @@ mod combat;
 mod lines;
 mod loot;
 mod malformed;
+mod rare_lines;
 
 fn p() -> Parser {
     Parser::new("Tharn")
