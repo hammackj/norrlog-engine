@@ -17,7 +17,8 @@
 //!   with that NPC.
 //! - **loot, forage, ground, buy, craft**: an item the step gets entering the
 //!   bags by any road (looted, foraged, bought, made, handed over).
-//! - **kill**: each creature the step names dying in the player's fight.
+//! - **kill**: each creature the step names dying in the player's fight, or
+//!   the step's items looted (a guide may name the drop, not the creature).
 //! - **talk**: the player saying one of the step's keywords to its NPC (or,
 //!   when it lists none, hailing it), or the step's item arriving.
 //! - **travel, camp, spawn, wait**: nothing in the log says so. These are
@@ -223,6 +224,9 @@ impl GuideTracker {
                 }
                 for k in &s.kill {
                     w.kills.insert(kill_key(counted(k).0));
+                    // Some guides list the drop a kill is for, not the
+                    // creature: "Sarnak Whelp Head x4".
+                    w.items.insert(item_key(counted(k).0));
                 }
                 for k in &s.say {
                     let k = k.trim().to_lowercase();
@@ -471,7 +475,10 @@ impl GuideTracker {
                 }
                 self.all_got(&s.get, anchor)
             }
-            "kill" => self.killed(&s.kill, anchor),
+            "kill" => self
+                .killed(&s.kill, anchor)
+                .or_else(|| self.all_got(&s.kill, anchor))
+                .or_else(|| self.all_got(&s.get, anchor).filter(|_| !s.get.is_empty())),
             "talk" => self.talked(s.npc.as_deref(), &s.say, anchor).or_else(|| {
                 self.first_got(&s.get, anchor)
                     .map(|(at, i)| (at, format!("got {i}")))
@@ -787,6 +794,19 @@ mod tests {
             .iter()
             .map(|s| (s.id.clone(), s.state))
             .collect()
+    }
+
+    #[test]
+    fn a_kill_step_naming_the_drop_ticks_on_the_loot() {
+        const DROP: &str = r#"{"name": "N", "parts": [{"steps": [
+         {"kind": "kill", "kill": ["Sarnak Whelp Head x2"]}
+        ]}]}"#;
+        let mut t = GuideTracker::new();
+        t.set_guides(vec![Guide::parse("drop", DROP).unwrap()]);
+        t.on_looted(10, "Sarnak Whelp Head", 1, &LootDisposition::Kept);
+        assert_eq!(t.report().guides[0].done, 0);
+        t.on_looted(20, "Sarnak Whelp Head", 1, &LootDisposition::Kept);
+        assert_eq!(t.report().guides[0].steps[0].at, Some(20));
     }
 
     #[test]
