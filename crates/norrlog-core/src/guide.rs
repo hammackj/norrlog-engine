@@ -461,9 +461,12 @@ impl GuideTracker {
             .get(last.map_or(0, |l| l + 1))
             .map(|s| s.id.clone())
             .filter(|_| last.is_some());
+        // Names are checked only where the log saw a later step: before a
+        // hand tick alone, the log never said the player was on the quest.
+        let last_seen = steps.iter().rposition(|s| s.state == StepState::Seen);
         let mut unseen = Vec::new();
-        for (s, names) in steps.iter().zip(&names) {
-            if s.state != StepState::Implied {
+        for (i, (s, names)) in steps.iter().zip(&names).enumerate() {
+            if s.state != StepState::Implied || last_seen.is_none_or(|l| i > l) {
                 continue;
             }
             for (what, name) in names {
