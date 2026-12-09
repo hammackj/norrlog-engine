@@ -175,6 +175,11 @@ pub struct ClassLevelTracker {
     last_loadout: Vec<Class>,
     /// The game's level cap.
     cap: u32,
+    /// When each class was last reincarnated. Classes reincarnated together
+    /// level together (the player's account), so a ding they are tied for
+    /// is theirs, all of them, rather than nobody's.
+    #[serde(default)]
+    reincarnated: HashMap<Class, i64>,
 }
 
 impl ClassLevelTracker {
@@ -310,9 +315,11 @@ impl ClassLevelTracker {
             let mut progressed = false;
             let pending = std::mem::take(&mut self.pending);
             for (at, level, loadout) in pending {
-                match self.only_candidate(level, &loadout) {
-                    Some(c) => {
-                        self.record(c, level, LevelSource::LevelUp, at);
+                match self.earners(level, &loadout) {
+                    Some(cs) => {
+                        for c in cs {
+                            self.record(c, level, LevelSource::LevelUp, at);
+                        }
                         progressed = true;
                     }
                     None => self.pending.push((at, level, loadout)),
@@ -323,6 +330,25 @@ impl ClassLevelTracker {
             }
         }
         self.resolving = false;
+    }
+
+    /// The classes a level-up belongs to: the sole candidate, or the
+    /// classes reincarnated together that are tied for it, who level as one.
+    fn earners(&self, level: u32, loadout: &[Class]) -> Option<Vec<Class>> {
+        if let Some(c) = self.only_candidate(level, loadout) {
+            return Some(vec![c]);
+        }
+        let tied: Vec<Class> = loadout
+            .iter()
+            .copied()
+            .filter(|c| self.level_of(*c) == level.checked_sub(1))
+            .collect();
+        let together = tied.len() > 1
+            && tied.iter().all(|c| {
+                let first = self.reincarnated.get(&tied[0]);
+                first.is_some() && self.reincarnated.get(c) == first
+            });
+        together.then_some(tied)
     }
 
     /// The sole class in a loadout that could have earned a level.
@@ -401,10 +427,12 @@ impl ClassLevelTracker {
     /// Returns the class when the attribution is certain.
     pub fn on_level_up(&mut self, at: i64, level: u32, loadout: &[Class]) -> Option<Class> {
         self.last_level_up = Some((at, level));
-        match self.only_candidate(level, loadout) {
-            Some(c) => {
-                self.record(c, level, LevelSource::LevelUp, at);
-                Some(c)
+        match self.earners(level, loadout) {
+            Some(cs) => {
+                for c in &cs {
+                    self.record(*c, level, LevelSource::LevelUp, at);
+                }
+                Some(cs[0])
             }
             None => {
                 self.pending.push((at, level, loadout.to_vec()));
@@ -436,6 +464,7 @@ impl ClassLevelTracker {
         self.stated.remove(&class);
         self.levels
             .insert(class, (1, LevelSource::Reincarnated, at));
+        self.reincarnated.insert(class, at);
         self.pending.retain(|(when, _, _)| *when > at);
     }
 
@@ -947,6 +976,28 @@ mod tests {
         // Levels climb again from 1 as usual.
         t.on_who(400, 7, &[Class::Warrior]);
         assert_eq!(t.level_of(Class::Warrior), Some(7));
+    }
+
+    /// A trio reincarnated together levels together: a ding they are tied
+    /// for is all three's.
+    #[test]
+    fn a_reincarnated_trio_levels_together() {
+        let trio = [Class::ShadowKnight, Class::Monk, Class::Shaman];
+        let mut t = ClassLevelTracker::new();
+        t.on_who(100, 50, &trio);
+        for c in trio {
+            t.on_reincarnation(200, c);
+        }
+        assert_eq!(t.on_level_up(300, 2, &trio), Some(Class::ShadowKnight));
+        t.on_level_up(400, 3, &trio);
+        for c in trio {
+            assert_eq!(t.level_of(c), Some(3), "{c:?}");
+        }
+        assert_eq!(t.unattributed(), 0);
+        // Classes not reset together are still nobody's when tied.
+        let mut t = ClassLevelTracker::new();
+        t.on_who(100, 20, &[Class::Warrior, Class::Bard]);
+        assert_eq!(t.on_level_up(300, 21, &[Class::Warrior, Class::Bard]), None);
     }
 
     #[test]
