@@ -65,6 +65,14 @@ struct Conversation {
     last: i64,
 }
 
+/// Whether a line the player said is a marker for a mapping tool rather than
+/// something said to anyone: `-- EQCartographer Start`, `--EQLCartographer--
+/// Banker`, `-- EQLDB -- Mark NPC`, `EQCartographer MARK start`. Said to
+/// stamp a spot in the log, they would otherwise land in a task's dialogue.
+fn is_marker(text: &str) -> bool {
+    text.trim_start().starts_with("--") || text.to_ascii_lowercase().contains("cartographer")
+}
+
 /// The name in a hail: `Some(Some(name))` for "Hail, Voidling",
 /// `Some(None)` for a bare "Hail", `None` for anything that is not a hail.
 fn hailed(text: &str) -> Option<Option<String>> {
@@ -388,6 +396,9 @@ impl TaskTracker {
     /// [`CONVERSATION_WINDOW`].
     pub fn on_dialogue(&mut self, timestamp: i64, speaker: &str, text: &str, mine: bool) {
         self.last_at = self.last_at.max(timestamp);
+        if mine && is_marker(text) {
+            return;
+        }
         if mine {
             match (hailed(text), self.talking_to.as_mut()) {
                 (Some(with), _) => {
@@ -1081,6 +1092,40 @@ mod tests {
                 ("Voidling", "Ah, another who thinks themselves a Legend."),
                 ("Tester", "danger"),
                 ("Voidling", "Your hubris risks our very reality itself."),
+            ]
+        );
+    }
+
+    #[test]
+    fn map_markers_are_not_dialogue() {
+        let mut t = TaskTracker::new();
+        t.on_dialogue(100, "Tester", "Hail, Voidling", true);
+        t.on_dialogue(
+            100,
+            "Voidling",
+            "Ah, another who thinks themselves a Legend.",
+            false,
+        );
+        for m in [
+            "-- EQCartographer Start",
+            "--EQLCartographer-- Banker",
+            "-- EQLDB -- Mark NPC",
+            "EQCartographer MARK start",
+        ] {
+            t.on_dialogue(101, "Tester", m, true);
+        }
+        t.on_assigned(110, "Marked");
+        let r = t.report();
+        let said: Vec<&str> = r.tasks[0]
+            .dialogue
+            .iter()
+            .map(|d| d.text.as_str())
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "Hail, Voidling",
+                "Ah, another who thinks themselves a Legend."
             ]
         );
     }
