@@ -15,6 +15,60 @@ impl Engine {
         self.quests.guides()
     }
 
+    /// The guide files for `game` in the settings directory, slug order:
+    /// `guides/<game>/site/*.json`, as fetched from the item site, and
+    /// `guides/<game>/*.json`, put there by hand, which win over the site's
+    /// file of the same name. The files themselves, for the caller to key a
+    /// checkpoint on.
+    pub fn guide_files(settings: &std::path::Path, game: Game) -> Vec<std::path::PathBuf> {
+        let dir = settings.join("guides").join(game.slug());
+        let list = |d: &std::path::Path| -> Vec<std::path::PathBuf> {
+            std::fs::read_dir(d)
+                .map(|r| {
+                    r.flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "json"))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut by_slug = std::collections::BTreeMap::new();
+        for p in list(&dir.join("site")).into_iter().chain(list(&dir)) {
+            if let Some(slug) = p.file_stem().map(|s| s.to_string_lossy().into_owned()) {
+                by_slug.insert(slug, p);
+            }
+        }
+        by_slug.into_values().collect()
+    }
+
+    /// Read the guides for this game from the settings directory; see
+    /// [`Engine::guide_files`]. A file that does not parse is skipped, and
+    /// listed in [`Engine::settings_errors`].
+    pub(super) fn load_guides(&mut self) {
+        let Some(dir) = self.settings_dir.clone() else {
+            return;
+        };
+        let mut guides = Vec::new();
+        for p in Self::guide_files(&dir, self.game()) {
+            let slug = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            match std::fs::read_to_string(&p)
+                .map_err(|e| e.to_string())
+                .and_then(|t| {
+                    norrlog_core::guide::Guide::parse(&slug, &t).map_err(|e| e.to_string())
+                }) {
+                Ok(g) => guides.push(g),
+                Err(e) => {
+                    self.settings_errors
+                        .insert(format!("guides/{}/{slug}.json", self.game().slug()), e);
+                }
+            }
+        }
+        self.quests.set_guides(guides);
+    }
+
     /// Sky turn-ins seen in this log, for the history database.
     ///
     /// Each is identified by quest, time and

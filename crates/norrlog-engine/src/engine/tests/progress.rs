@@ -523,3 +523,44 @@ fn everquest_has_no_reincarnation() {
     );
     assert_ne!(e.class_level(Class::ShadowKnight).map(|l| l.level), Some(1));
 }
+
+/// Guide files in the settings folder are read when the engine is given
+/// it: a hand-placed file wins over the site's copy, and one that does not
+/// parse is reported, not fatal.
+#[test]
+fn guides_are_read_from_the_settings_folder() {
+    let dir = std::env::temp_dir().join(format!("norrlog-guides-{}", std::process::id()));
+    let legends = dir.join("guides").join("everquest-legends");
+    std::fs::create_dir_all(legends.join("site")).unwrap();
+    let guide = |name: &str| {
+        format!(
+            r#"{{"name": "{name}", "parts": [{{"steps": [{{"kind": "kill", "kill": ["a rat"]}}]}}]}}"#
+        )
+    };
+    std::fs::write(
+        legends.join("site").join("epic-a.json"),
+        guide("From the site"),
+    )
+    .unwrap();
+    std::fs::write(legends.join("site").join("epic-b.json"), guide("B")).unwrap();
+    std::fs::write(legends.join("epic-a.json"), guide("By hand")).unwrap();
+    std::fs::write(legends.join("epic-c.json"), "not json").unwrap();
+    let e = Engine::with_game(
+        "Tester".into(),
+        SpellDb::empty(),
+        norrlog_core::Game::EverQuestLegends,
+    )
+    .with_settings_dir(Some(dir.clone()));
+    let r = e.guides();
+    let names: Vec<(&str, &str)> = r
+        .guides
+        .iter()
+        .map(|g| (g.slug.as_str(), g.name.as_str()))
+        .collect();
+    assert_eq!(names, [("epic-a", "By hand"), ("epic-b", "B")]);
+    assert!(e
+        .settings_errors()
+        .iter()
+        .any(|(f, _)| f == "guides/everquest-legends/epic-c.json"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

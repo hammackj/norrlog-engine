@@ -1001,6 +1001,7 @@ impl Engine {
         self.load_class_modules_off();
         self.load_task_defs();
         self.load_sky_quests();
+        self.load_guides();
         self
     }
 
