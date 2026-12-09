@@ -2408,6 +2408,15 @@ impl QuestCollector {
         self.guides.report()
     }
 
+    /// Progress on the guides, with the player's own ticks: step ids by
+    /// slug.
+    pub fn guides_ticked(
+        &self,
+        ticks: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    ) -> crate::guide::GuideReport {
+        self.guides.report_ticked(ticks)
+    }
+
     pub fn task_tracker(&self) -> &crate::task::TaskTracker {
         &self.tasks
     }

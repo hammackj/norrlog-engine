@@ -15,6 +15,14 @@ impl Engine {
         self.quests.guides()
     }
 
+    /// Progress on the guides with the player's ticks, step ids by slug.
+    pub fn guides_ticked(
+        &self,
+        ticks: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    ) -> norrlog_core::guide::GuideReport {
+        self.quests.guides_ticked(ticks)
+    }
+
     /// The guide files for `game` in the settings directory, slug order:
     /// `guides/<game>/site/*.json`, as fetched from the item site, and
     /// `guides/<game>/*.json`, put there by hand, which win over the site's

@@ -95,8 +95,13 @@ pub struct GuideStep {
     pub kind: String,
     #[serde(default, rename = "do")]
     pub action: String,
+    /// Where; left out when it is the previous step's.
+    #[serde(default)]
+    pub zone: Option<String>,
     #[serde(default)]
     pub npc: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
     #[serde(default)]
     pub say: Vec<String>,
     #[serde(default)]
@@ -367,12 +372,24 @@ impl GuideTracker {
 
     /// Progress on every guide set.
     pub fn report(&self) -> GuideReport {
+        self.report_ticked(&HashMap::new())
+    }
+
+    /// Progress, with the steps the player ticked by hand: step ids by
+    /// slug. A tick counts as a step done for what comes before it and for
+    /// where the player is, but says nothing about when.
+    pub fn report_ticked(&self, ticks: &HashMap<String, HashSet<String>>) -> GuideReport {
+        let none = HashSet::new();
         GuideReport {
-            guides: self.guides.iter().map(|g| self.evaluate(g)).collect(),
+            guides: self
+                .guides
+                .iter()
+                .map(|g| self.evaluate(g, ticks.get(&g.slug).unwrap_or(&none)))
+                .collect(),
         }
     }
 
-    fn evaluate(&self, g: &Guide) -> GuideProgress {
+    fn evaluate(&self, g: &Guide, ticked: &HashSet<String>) -> GuideProgress {
         let mut anchor = i64::MIN;
         let mut steps: Vec<StepProgress> = Vec::new();
         let mut names: Vec<Vec<(&'static str, String)>> = Vec::new();
@@ -380,7 +397,11 @@ impl GuideTracker {
             .steps()
             .position(|(_, s)| matches!(s.kind.as_str(), "give" | "talk"));
         let mut met = false;
+        let mut zone: Option<String> = None;
         for (i, (id, s)) in g.steps().enumerate() {
+            if s.zone.is_some() {
+                zone.clone_from(&s.zone);
+            }
             let (mut seen, by_hand) = self.seen(s, anchor);
             // Lord Nagafen dies for a lot of reasons. Past the guide's first
             // conversation or hand-in, nothing counts until one of its NPCs
@@ -398,20 +419,37 @@ impl GuideTracker {
                 }
             }
             names.push(step_names(s));
+            let part = id
+                .split('.')
+                .next()
+                .and_then(|p| p.parse::<usize>().ok())
+                .and_then(|p| g.parts.get(p - 1))
+                .map(|p| p.title.clone())
+                .unwrap_or_default();
+            let state = if seen.is_some() {
+                StepState::Seen
+            } else if ticked.contains(&id) {
+                StepState::Ticked
+            } else {
+                StepState::Todo
+            };
             steps.push(StepProgress {
                 id,
+                part,
                 kind: s.kind.clone(),
-                state: if seen.is_some() {
-                    StepState::Seen
-                } else {
-                    StepState::Todo
-                },
+                action: s.action.clone(),
+                zone: zone.clone(),
+                npc: s.npc.clone(),
+                note: s.note.clone(),
+                state,
                 at: seen.as_ref().map(|(at, _)| *at),
                 how: seen.map(|(_, how)| how),
                 by_hand,
             });
         }
-        let last = steps.iter().rposition(|s| s.state == StepState::Seen);
+        let last = steps
+            .iter()
+            .rposition(|s| matches!(s.state, StepState::Seen | StepState::Ticked));
         if let Some(last) = last {
             for s in &mut steps[..last] {
                 if s.state == StepState::Todo {
@@ -716,10 +754,10 @@ pub struct GuideProgress {
     pub classes: Vec<String>,
     /// The first step seen.
     pub started_at: Option<i64>,
-    /// The step after the last one seen; `None` before any is, and once the
-    /// last step is.
+    /// The step after the last one seen or ticked; `None` before any is,
+    /// and once the last step is.
     pub current: Option<String>,
-    /// Seen or implied.
+    /// Seen, ticked or implied.
     pub done: usize,
     pub total: usize,
     pub steps: Vec<StepProgress>,
@@ -732,6 +770,8 @@ pub struct GuideProgress {
 pub enum StepState {
     /// The log shows it done.
     Seen,
+    /// Ticked by the player.
+    Ticked,
     /// Not shown, but a later step is.
     Implied,
     Todo,
@@ -741,7 +781,20 @@ pub enum StepState {
 pub struct StepProgress {
     /// `<part>.<step>`, counted from 1.
     pub id: String,
+    /// The title of the part it is in.
+    #[serde(default)]
+    pub part: String,
     pub kind: String,
+    /// What to do, as the guide says it.
+    #[serde(default, rename = "do")]
+    pub action: String,
+    /// Where: the step's own, or the last one a step before it named.
+    #[serde(default)]
+    pub zone: Option<String>,
+    #[serde(default)]
+    pub npc: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
     pub state: StepState,
     pub at: Option<i64>,
     /// What the log showed: "gave Tiny Gem to bondl felligan".
@@ -807,6 +860,24 @@ mod tests {
         assert_eq!(t.report().guides[0].done, 0);
         t.on_looted(20, "Sarnak Whelp Head", 1, &LootDisposition::Kept);
         assert_eq!(t.report().guides[0].steps[0].at, Some(20));
+    }
+
+    #[test]
+    fn a_ticked_step_moves_the_player_on_and_implies_the_ones_before() {
+        let t = tracker();
+        let ticks = HashMap::from([(
+            "epic-shaman".to_string(),
+            HashSet::from(["2.2".to_string()]),
+        )]);
+        let r = t.report_ticked(&ticks);
+        let g = &r.guides[0];
+        assert_eq!(g.steps[3].state, StepState::Ticked);
+        assert_eq!(g.steps[0].state, StepState::Implied);
+        assert_eq!(g.current.as_deref(), Some("2.3"));
+        assert_eq!(g.done, 4);
+        assert_eq!(g.steps[3].part, "The Drunken Shaman");
+        assert_eq!(g.steps[3].action, "Follow Bondl.");
+        assert!(g.unseen.is_empty(), "a hand tick vouches for nothing");
     }
 
     #[test]
