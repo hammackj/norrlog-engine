@@ -113,6 +113,32 @@ impl Engine {
         }
     }
 
+    /// A rank in `Class Reincarnation: <class>`, Legends' word that the
+    /// class was set back to level 1. The game gives one for the race and
+    /// each of the three classes reincarnated, which need not be the ones
+    /// being played; when one is, so is the character's level, since a
+    /// loadout sharing a reset class drops to its level.
+    pub(super) fn on_reincarnation(&mut self, at: i64, ability: &str) {
+        if self.class_slots < 2 {
+            return;
+        }
+        let Some(class) = ability
+            .strip_prefix("Class Reincarnation: ")
+            .and_then(norrlog_core::class::parse_class_name)
+        else {
+            return;
+        };
+        self.class_levels.on_reincarnation(at, class);
+        // Only a trio the game named: a guessed one drops the level of a
+        // character who reset some other trio. Unnamed, the next
+        // `Welcome to level N!` sets the level instead.
+        let declared = self.classes.declared_trio(at, 24 * 3600);
+        if declared.is_some_and(|t| t.contains(&class)) {
+            self.resolver.set_level(1);
+            self.exp.on_level_stated(at, 1);
+        }
+    }
+
     /// `Welcome to level N!`
     pub(super) fn on_ding(&mut self, entry: &LogEntry) {
         let Event::LevelUp { level, .. } = &entry.event else {

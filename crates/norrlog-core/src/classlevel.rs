@@ -94,6 +94,8 @@ pub enum LevelSource {
     Achievement,
     /// A `/who` row for the player.
     Who,
+    /// Reincarnated: the game set the class back to level 1.
+    Reincarnated,
     /// Entered by the player, who can read their own character sheet.
     Stated,
 }
@@ -105,6 +107,7 @@ impl LevelSource {
             LevelSource::LevelUp => "levelled",
             LevelSource::Achievement => "achievement",
             LevelSource::Who => "/who",
+            LevelSource::Reincarnated => "reincarnated",
             LevelSource::Stated => "stated",
         }
     }
@@ -245,8 +248,11 @@ impl ClassLevelTracker {
     ///    later level-up is what pinned this character's warrior at 8 and made
     ///    every subsequent gain ambiguous.
     /// 4. **At equal levels, the better source wins**, ranked by
-    ///    [`LevelSource`]: stated > `/who` > achievement > level-up >
-    ///    baseline. Ties keep what is already held.
+    ///    [`LevelSource`]: stated > reincarnated > `/who` > achievement >
+    ///    level-up > baseline. Ties keep what is already held.
+    ///
+    /// The one way down is [`Self::on_reincarnation`], which is not a
+    /// reading to weigh but the game resetting the class.
     ///
     /// That ranking is load-bearing and is the enum's declaration order, via
     /// the derived `Ord` --- see
@@ -405,6 +411,32 @@ impl ClassLevelTracker {
                 None
             }
         }
+    }
+
+    /// Legends' reincarnation: the game set `class` back to level 1.
+    ///
+    /// The only way a level goes down, so it bypasses `record`'s
+    /// highest-wins rule. The game announces it as a rank in the
+    /// Reincarnation AA line for the race and each of the three classes
+    /// reset, which need not be the ones being played:
+    ///
+    /// ```text
+    /// You have gained the ability "Race Reincarnation: Iksar" at a cost of 0 ability points.
+    /// You have gained the ability "Class Reincarnation: Shadow Knight" at a cost of 0 ability points.
+    /// ```
+    ///
+    /// A level the player stated after `at` describes the class later, so
+    /// it stands. Level-ups still unattributed from before `at` are dropped:
+    /// they were earned by levels that no longer exist, and the reset ones
+    /// would claim them.
+    pub fn on_reincarnation(&mut self, at: i64, class: Class) {
+        if self.stated.get(&class).is_some_and(|(_, said)| *said > at) {
+            return;
+        }
+        self.stated.remove(&class);
+        self.levels
+            .insert(class, (1, LevelSource::Reincarnated, at));
+        self.pending.retain(|(when, _, _)| *when > at);
     }
 
     /// Level-ups still waiting on evidence to say whose they were.
@@ -903,9 +935,24 @@ mod tests {
     /// difference between believing a stale `/who` and believing a level-up.
     /// Stated here so the prose and the enum cannot drift apart.
     #[test]
+    fn a_reincarnation_is_the_one_way_down_but_not_past_a_later_statement() {
+        let mut t = ClassLevelTracker::new();
+        t.on_who(100, 50, &[Class::Warrior, Class::Bard, Class::Shaman]);
+        t.set_stated(Class::Bard, 50, 300);
+        t.on_reincarnation(200, Class::Warrior);
+        t.on_reincarnation(200, Class::Bard);
+        assert_eq!(t.level_of(Class::Warrior), Some(1));
+        assert_eq!(t.source_of(Class::Warrior), Some(LevelSource::Reincarnated));
+        assert_eq!(t.level_of(Class::Bard), Some(50), "stated after the reset");
+        // Levels climb again from 1 as usual.
+        t.on_who(400, 7, &[Class::Warrior]);
+        assert_eq!(t.level_of(Class::Warrior), Some(7));
+    }
+
+    #[test]
     fn the_written_precedence_matches_the_enums_order() {
         use LevelSource::*;
-        let ranked = [Baseline, LevelUp, Achievement, Who, Stated];
+        let ranked = [Baseline, LevelUp, Achievement, Who, Reincarnated, Stated];
         for pair in ranked.windows(2) {
             assert!(
                 pair[0] < pair[1],

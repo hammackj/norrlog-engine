@@ -405,9 +405,11 @@ impl Engine {
                 ability,
                 rank,
                 cost,
-            } => self
-                .exp
-                .on_ability_spent(entry.timestamp, ability, *rank, *cost),
+            } => {
+                self.exp
+                    .on_ability_spent(entry.timestamp, ability, *rank, *cost);
+                self.on_reincarnation(entry.timestamp, ability);
+            }
             Event::Death { .. } => self.on_death(entry),
             Event::ZoneChange { .. } => self.on_zone_change(entry),
             _ => {}

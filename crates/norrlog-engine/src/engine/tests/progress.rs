@@ -443,3 +443,83 @@ fn a_class_outside_the_report_still_has_its_level_and_evidence_time() {
     let wiz = e.class_level(Class::Wizard).unwrap();
     assert_eq!((wiz.source, wiz.at), (LevelSource::Baseline, 0));
 }
+
+/// Legends' reincarnation sets a race and three classes back to level 1,
+/// and says so as a rank in the Reincarnation AA line for each. Highest-wins
+/// would hold the fifties; the reset is the one way down. The classes need
+/// not be the ones played: those keep their level.
+#[test]
+fn a_reincarnation_sets_its_three_classes_back_to_one() {
+    use norrlog_core::class::Class;
+    use norrlog_core::classlevel::LevelSource;
+    let mut e = engine();
+    feed(
+        &mut e,
+        &[
+            "[Wed Nov 11 16:04:46 2026] [50 SHD/MNK/SHM] Tharn (Iksar)",
+            "[Wed Nov 11 16:05:00 2026] [40 WAR/CLR/BRD] Tharn (Iksar)",
+            "[Wed Nov 11 16:06:00 2026] [50 SHD/MNK/SHM] Tharn (Iksar)",
+            // The AA window listing the line is not a reincarnation.
+            "[Wed Nov 11 16:07:00 2026] Ability #26016: Class Reincarnation: Shadow Knight",
+        ],
+    );
+    assert_eq!(e.class_level(Class::ShadowKnight).unwrap().level, 50);
+    feed(
+        &mut e,
+        &[
+            "[Mon Nov 16 13:20:00 2026] [50 SHD/MNK/SHM] Tharn (Iksar)",
+            "[Mon Nov 16 13:25:03 2026] You have gained the ability \"Race Reincarnation: Iksar\" at a cost of 0 ability points.",
+            "[Mon Nov 16 13:25:03 2026] You have gained the ability \"Class Reincarnation: Shadow Knight\" at a cost of 0 ability points.",
+            "[Mon Nov 16 13:25:03 2026] You have gained the ability \"Class Reincarnation: Monk\" at a cost of 0 ability points.",
+            // A second reincarnation of a class is a rank improved.
+            "[Mon Nov 16 13:25:03 2026] You have improved Class Reincarnation: Shaman 2 at a cost of 0 ability points.",
+        ],
+    );
+    for c in [Class::ShadowKnight, Class::Monk, Class::Shaman] {
+        let l = e.class_level(c).unwrap();
+        assert_eq!((l.level, l.source), (1, LevelSource::Reincarnated), "{c:?}");
+    }
+    assert_eq!(e.snapshot(5).level, 1, "the trio played was reset");
+    assert_eq!(
+        e.class_level(Class::Warrior).unwrap().level,
+        40,
+        "not reset"
+    );
+    feed(
+        &mut e,
+        &["[Mon Nov 16 13:28:58 2026] You have gained a level! Welcome to level 2!"],
+    );
+    assert_eq!(e.snapshot(5).level, 2);
+
+    // Another trio, not the one being played: its classes go to 1, the
+    // character's level does not.
+    feed(
+        &mut e,
+        &[
+            "[Tue Dec 01 12:03:51 2026] You have gained the ability \"Race Reincarnation: Erudite\" at a cost of 0 ability points.",
+            "[Tue Dec 01 12:03:51 2026] You have gained the ability \"Class Reincarnation: Warrior\" at a cost of 0 ability points.",
+        ],
+    );
+    assert_eq!(e.class_level(Class::Warrior).unwrap().level, 1);
+    assert_eq!(e.snapshot(5).level, 2);
+}
+
+/// EverQuest has no reincarnation; an ability that happened to be named so
+/// changes nothing there.
+#[test]
+fn everquest_has_no_reincarnation() {
+    use norrlog_core::class::Class;
+    let mut e = Engine::with_game(
+        "Tharn".into(),
+        SpellDb::empty(),
+        norrlog_core::Game::EverQuest,
+    );
+    feed(
+        &mut e,
+        &[
+            "[Wed Nov 11 16:04:46 2026] [100 Shadow Knight] Tharn (Iksar)",
+            "[Mon Nov 16 13:25:03 2026] You have gained the ability \"Class Reincarnation: Shadow Knight\" at a cost of 0 ability points.",
+        ],
+    );
+    assert_ne!(e.class_level(Class::ShadowKnight).map(|l| l.level), Some(1));
+}
