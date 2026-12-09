@@ -2442,7 +2442,7 @@ impl Observer for QuestCollector {
                     return;
                 }
                 let who = speaker.display(cx.player);
-                self.tasks.on_dialogue(at, &who, message);
+                self.tasks.on_dialogue(at, &who, message, speaker.is_you());
                 if speaker.is_you() {
                     self.sky.on_say(at, message);
                 } else {

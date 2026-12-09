@@ -27,7 +27,11 @@
 //! # Dialogue
 //!
 //! Quest text is ordinary say-channel chat, so it is captured in a rolling
-//! buffer and attached to whichever task is assigned or advanced next. NPC
+//! buffer and attached to whichever task is assigned or advanced next. Only
+//! the player's own conversation is kept: their lines, and the replies of
+//! whoever they hailed. A town's say channel is mostly merchants greeting
+//! other people, other players hailing the same giver and creatures
+//! barking, and a task picked up there would otherwise carry all of it. NPC
 //! prompts carry `[bracketed keywords]`, which are extracted separately as
 //! they are the actual steps a guide would list.
 
@@ -42,6 +46,41 @@ const STEP_KILL_WINDOW: i64 = 30;
 /// Generous: a hail-and-keyword conversation runs over a minute or two before
 /// the task is finally handed out.
 const DIALOGUE_WINDOW: i64 = 300;
+
+/// How long after the player last spoke a reply from the one they hailed
+/// still counts as part of the conversation. A turn-in is answered after the
+/// player has walked up and opened the trade window, so it is not seconds.
+const CONVERSATION_WINDOW: i64 = 120;
+
+/// How soon after a bare "Hail" the first reply has to come for its speaker
+/// to be taken as the one hailed. The client writes the reply at once; a
+/// merchant greeting somebody else a few seconds on is not it.
+const BARE_HAIL_REPLY: i64 = 3;
+
+/// Who the player is talking to: the name they hailed, lower-cased, or `None`
+/// until the first reply to a bare "Hail" says who, and when they last spoke.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+struct Conversation {
+    with: Option<String>,
+    last: i64,
+}
+
+/// The name in a hail: `Some(Some(name))` for "Hail, Voidling",
+/// `Some(None)` for a bare "Hail", `None` for anything that is not a hail.
+fn hailed(text: &str) -> Option<Option<String>> {
+    let head = text.get(..4)?;
+    if !head.eq_ignore_ascii_case("hail") {
+        return None;
+    }
+    let rest = &text[4..];
+    if rest.starts_with(|c: char| c.is_alphanumeric()) {
+        return None; // "Hailstones", not a hail.
+    }
+    let name = rest
+        .trim_start_matches([',', ' '])
+        .trim_end_matches(['.', '!', '?', ' ']);
+    Some((!name.is_empty()).then(|| name.to_lowercase()))
+}
 
 /// Whether `later` is no earlier than `earlier` and at most `window`
 /// seconds after it. Both ends are checked: when the log's clock goes back,
@@ -229,6 +268,9 @@ pub struct TaskTracker {
     recent_kills: Vec<(i64, String)>,
     /// Rolling say-channel buffer awaiting a task to attach to.
     recent_dialogue: Vec<DialogueLine>,
+    /// The conversation the player is in, which decides whose lines are kept.
+    #[serde(default)]
+    talking_to: Option<Conversation>,
     /// The latest timestamp this tracker has been shown.
     ///
     /// The log's clock rather than the machine's: whether a weekly task has
@@ -338,9 +380,49 @@ impl TaskTracker {
         }
     }
 
-    /// Note a line of say-channel dialogue.
-    pub fn on_dialogue(&mut self, timestamp: i64, speaker: &str, text: &str) {
+    /// Note a line of say-channel dialogue; `mine` when the player said it.
+    ///
+    /// Kept only when it is part of the player's conversation: their own
+    /// lines, and those of whoever they hailed (or, after a bare "Hail",
+    /// whoever answered at once), until they have been quiet for
+    /// [`CONVERSATION_WINDOW`].
+    pub fn on_dialogue(&mut self, timestamp: i64, speaker: &str, text: &str, mine: bool) {
         self.last_at = self.last_at.max(timestamp);
+        if mine {
+            match (hailed(text), self.talking_to.as_mut()) {
+                (Some(with), _) => {
+                    self.talking_to = Some(Conversation {
+                        with,
+                        last: timestamp,
+                    })
+                }
+                (None, Some(c)) => c.last = timestamp,
+                (None, None) => {
+                    self.talking_to = Some(Conversation {
+                        with: None,
+                        last: timestamp,
+                    })
+                }
+            }
+        } else {
+            let Some(c) = self.talking_to.as_mut() else {
+                return;
+            };
+            match &c.with {
+                Some(w) if w.eq_ignore_ascii_case(speaker) => {
+                    if !within(c.last, timestamp, CONVERSATION_WINDOW) {
+                        return;
+                    }
+                }
+                Some(_) => return,
+                None => {
+                    if !within(c.last, timestamp, BARE_HAIL_REPLY) {
+                        return;
+                    }
+                    c.with = Some(speaker.to_lowercase());
+                }
+            }
+        }
         self.recent_dialogue.push(DialogueLine {
             at: timestamp,
             speaker: speaker.to_string(),
@@ -440,6 +522,9 @@ impl TaskTracker {
 
     /// Attach recent dialogue to a task, keeping it in order and unique.
     ///
+    /// Unique by speaker and text, not time: a weekly task is picked up the
+    /// same way every week, and the guide wants the conversation once.
+    ///
     /// Filtered against the task event's own timestamp rather than trusting the
     /// buffer: the buffer is only pruned when new dialogue arrives, so after a
     /// long silence it still holds lines far too old to be related.
@@ -448,7 +533,7 @@ impl TaskTracker {
             if !rec
                 .dialogue
                 .iter()
-                .any(|x| x.at == d.at && x.text == d.text)
+                .any(|x| x.speaker == d.speaker && x.text == d.text)
             {
                 rec.dialogue.push(d.clone());
             }
@@ -687,10 +772,12 @@ mod tests {
         assert_eq!(t.report().tasks[0].completions[0].killed, None);
 
         let mut t = TaskTracker::new();
-        t.on_dialogue(5_000, "Priest of Doubt", "Will you [renounce] them?");
+        t.on_dialogue(4_999, "You", "Hail, Priest of Doubt", true);
+        t.on_dialogue(5_000, "Priest of Doubt", "Will you [renounce] them?", false);
         t.on_assigned(1_400, "Renouncing Your Faith");
         assert!(t.report().tasks[0].dialogue.is_empty());
-        t.on_dialogue(1_500, "Priest of Doubt", "Go, then.");
+        t.on_dialogue(1_499, "You", "Hail, Priest of Doubt", true);
+        t.on_dialogue(1_500, "Priest of Doubt", "Go, then.", false);
         t.on_updated(1_501, "Renouncing Your Faith");
         let r = t.report();
         let said: Vec<&str> = r.tasks[0]
@@ -698,7 +785,11 @@ mod tests {
             .iter()
             .map(|d| d.text.as_str())
             .collect();
-        assert_eq!(said, ["Go, then."], "the line in the window still is");
+        assert_eq!(
+            said,
+            ["Hail, Priest of Doubt", "Go, then."],
+            "the lines in the window still are"
+        );
     }
 
     fn renouncing() -> TaskDef {
@@ -823,11 +914,12 @@ mod tests {
     #[test]
     fn quest_dialogue_is_captured_with_keywords() {
         let mut t = TaskTracker::new();
-        t.on_dialogue(90, "You", "Hail, Emissary of Zebuxoruk");
+        t.on_dialogue(90, "You", "Hail, Emissary of Zebuxoruk", true);
         t.on_dialogue(
             95,
             "Emissary of Zebuxoruk",
             "If you wish to [follow this path], you must face the [gods themselves].",
+            false,
         );
         t.on_assigned(100, "Renouncing Your Faith");
 
@@ -887,7 +979,7 @@ mod tests {
     #[test]
     fn dialogue_far_from_a_task_is_not_attached() {
         let mut t = TaskTracker::new();
-        t.on_dialogue(0, "Someone", "idle chatter");
+        t.on_dialogue(0, "You", "idle chatter", true);
         t.on_assigned(100_000, "Renouncing Your Faith");
         assert!(t.report().tasks[0].dialogue.is_empty());
     }
@@ -903,7 +995,8 @@ mod tests {
                 kill_target: Some("Lady Vox".into()),
             }],
         });
-        t.on_dialogue(90, "Someone", "Go [slay the dragon].");
+        t.on_dialogue(89, "You", "Hail", true);
+        t.on_dialogue(90, "Someone", "Go [slay the dragon].", false);
         t.on_assigned(100, "Potential of the Void - Lady Vox - Weekly");
         t.on_kill(150, "Lady Vox");
         t.on_updated(151, "Potential of the Void - Lady Vox - Weekly");
@@ -913,7 +1006,106 @@ mod tests {
         let task = &t.report().tasks[0];
         assert_eq!(task.steps_done(), 0, "progress resets");
         assert_eq!(task.steps.len(), 1, "definition survives");
-        assert_eq!(task.dialogue.len(), 1, "guide material survives");
+        assert_eq!(task.dialogue.len(), 2, "guide material survives");
+    }
+
+    /// A town's say channel around a task: only the player's conversation
+    /// with the one they hailed is the task's, and a weekly picked up the
+    /// same way again adds nothing.
+    #[test]
+    fn only_the_players_conversation_is_attached() {
+        let task = "Potential of the Void - Master Yael - Weekly";
+        let mut t = TaskTracker::new();
+        let week = |t: &mut TaskTracker, at: i64| {
+            t.on_dialogue(
+                at,
+                "Klok Koglin",
+                "Greetings, Anybody. You look like you could use a Ale.",
+                false,
+            );
+            t.on_dialogue(
+                at + 1,
+                "A kobold scout",
+                "Grrrrr.  Bark.  Bark.  Grrrrr.",
+                false,
+            );
+            t.on_dialogue(at + 2, "Passerby", "Hail, voidling", false);
+            t.on_dialogue(
+                at + 3,
+                "Voidling",
+                "Ah, another who thinks themselves a Legend.",
+                false,
+            );
+            t.on_dialogue(at + 10, "Tester", "Hail, voidling", true);
+            t.on_dialogue(
+                at + 10,
+                "Voidling",
+                "Ah, another who thinks themselves a Legend.",
+                false,
+            );
+            t.on_dialogue(
+                at + 11,
+                "Klok Koglin",
+                "Hi there, Tester. Just browsing?",
+                false,
+            );
+            t.on_dialogue(at + 12, "Tester", "danger", true);
+            t.on_dialogue(
+                at + 12,
+                "Voidling",
+                "Your hubris risks our very reality itself.",
+                false,
+            );
+            t.on_dialogue(at + 13, "Passerby", "danger", false);
+            t.on_assigned(at + 40, task);
+            t.on_dialogue(
+                at + 300,
+                "Voidling",
+                "Your hubris risks our very reality itself.",
+                false,
+            );
+            t.on_updated(at + 301, task);
+        };
+        week(&mut t, 1_000);
+        week(&mut t, 700_000);
+        let r = t.report();
+        let said: Vec<(&str, &str)> = r.tasks[0]
+            .dialogue
+            .iter()
+            .map(|d| (d.speaker.as_str(), d.text.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Tester", "Hail, voidling"),
+                ("Voidling", "Ah, another who thinks themselves a Legend."),
+                ("Tester", "danger"),
+                ("Voidling", "Your hubris risks our very reality itself."),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bare_hail_takes_the_first_reply_as_the_one_hailed() {
+        assert_eq!(
+            hailed("Hail, a goblin taskmaster"),
+            Some(Some("a goblin taskmaster".into()))
+        );
+        assert_eq!(hailed("hail!"), Some(None));
+        assert_eq!(hailed("Hailstones are falling"), None);
+        let mut t = TaskTracker::new();
+        t.on_dialogue(100, "Tester", "Hail", true);
+        t.on_dialogue(101, "Guard Bob", "Move along.", false);
+        t.on_dialogue(102, "Klok Esrek", "Welcome to my shop, Anybody.", false);
+        t.on_dialogue(110, "Guard Bob", "I said move [along].", false);
+        t.on_assigned(120, "Along");
+        let r = t.report();
+        let n: Vec<&str> = r.tasks[0]
+            .dialogue
+            .iter()
+            .map(|d| d.speaker.as_str())
+            .collect();
+        assert_eq!(n, ["Tester", "Guard Bob", "Guard Bob"]);
     }
 
     #[test]
