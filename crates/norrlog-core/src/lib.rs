@@ -42,6 +42,7 @@ pub mod event;
 pub mod experience;
 pub mod feed;
 pub mod game;
+pub mod guide;
 pub mod itemids;
 pub mod lines;
 pub mod lockout;

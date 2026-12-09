@@ -2347,6 +2347,9 @@ pub struct QuestCollector {
     sky: crate::skyquest::SkyTracker,
     /// What the quest lines are ticked from.
     lines: crate::questline::Evidence,
+    /// What the step-by-step guides are ticked from.
+    #[serde(default)]
+    guides: crate::guide::GuideTracker,
 }
 
 impl Default for QuestCollector {
@@ -2369,6 +2372,7 @@ impl QuestCollector {
             tasks,
             sky: crate::skyquest::SkyTracker::new(),
             lines: Default::default(),
+            guides: Default::default(),
         }
     }
 
@@ -2380,12 +2384,28 @@ impl QuestCollector {
             tasks,
             sky,
             lines: Default::default(),
+            guides: Default::default(),
         }
     }
 
     /// What the log has said that the quest lines can use.
     pub fn questline_evidence(&self) -> &crate::questline::Evidence {
         &self.lines
+    }
+
+    pub fn guide_tracker(&self) -> &crate::guide::GuideTracker {
+        &self.guides
+    }
+
+    /// The guides to tick: set before the log is read, as only the names
+    /// they use are kept.
+    pub fn set_guides(&mut self, guides: Vec<crate::guide::Guide>) {
+        self.guides.set_guides(guides);
+    }
+
+    /// Progress on the guides set.
+    pub fn guides(&self) -> crate::guide::GuideReport {
+        self.guides.report()
     }
 
     pub fn task_tracker(&self) -> &crate::task::TaskTracker {
@@ -2443,6 +2463,7 @@ impl Observer for QuestCollector {
                 }
                 let who = speaker.display(cx.player);
                 self.tasks.on_dialogue(at, &who, message, speaker.is_you());
+                self.guides.on_say(at, &who, message, speaker.is_you());
                 if speaker.is_you() {
                     self.sky.on_say(at, message);
                 } else {
@@ -2458,7 +2479,10 @@ impl Observer for QuestCollector {
             }
             // Quest items handed over by the game rather than looted: the
             // Cloak of Fortune's coat and note arrive this way.
-            Event::ItemGranted { item } => self.lines.on_got(at, item, 1),
+            Event::ItemGranted { item } => {
+                self.lines.on_got(at, item, 1);
+                self.guides.on_got(at, item, 1, "received");
+            }
             // A Trials task's prayer is handed over without a line of its
             // own; the recipe it teaches is the only sign.
             Event::RecipeLearned { .. } => self.lines.on_line(at, &entry.raw),
@@ -2478,6 +2502,7 @@ impl Observer for QuestCollector {
             } => {
                 self.sky.on_looted(item, *quantity, disposition);
                 self.lines.on_looted(at, item, *quantity, disposition);
+                self.guides.on_looted(at, item, *quantity, disposition);
             }
             Event::TradeOffer {
                 item,
@@ -2486,24 +2511,36 @@ impl Observer for QuestCollector {
             } => {
                 self.sky.on_offer(npc, item, *quantity);
                 self.lines.on_offer(npc, item, *quantity);
+                self.guides.on_offer(npc, item, *quantity);
             }
             Event::TradeComplete { npc } => {
                 self.sky.on_trade_complete(at, npc);
                 self.lines.on_trade_complete(at, npc);
+                self.guides.on_trade_complete(at, npc);
             }
             // A trade window does not survive a zone change or a login.
             Event::ZoneChange { .. } | Event::LoggedOn => {
                 self.sky.clear_offers();
                 self.lines.clear_offers();
+                self.guides.clear_offers();
             }
             Event::SkillUp { skill, value } => self.lines.on_skill(skill, *value),
             Event::Unknown => self.lines.on_line(at, &entry.raw),
             Event::Craft {
                 item,
                 success: true,
-            } => self.lines.on_made(at, item),
-            Event::Forage { item: Some(item) } => self.lines.on_got(at, item, 1),
-            Event::ItemPurchased { item, quantity, .. } => self.lines.on_got(at, item, *quantity),
+            } => {
+                self.lines.on_made(at, item);
+                self.guides.on_got(at, item, 1, "made");
+            }
+            Event::Forage { item: Some(item) } => {
+                self.lines.on_got(at, item, 1);
+                self.guides.on_got(at, item, 1, "foraged");
+            }
+            Event::ItemPurchased { item, quantity, .. } => {
+                self.lines.on_got(at, item, *quantity);
+                self.guides.on_got(at, item, *quantity, "bought");
+            }
             Event::MerchantSale { item, .. } => self.lines.on_sold(at, item),
             Event::ComponentConsumed { item, quantity, .. } => {
                 self.lines.on_used(at, item, *quantity)
@@ -2516,6 +2553,7 @@ impl Observer for QuestCollector {
                     self.tasks.on_kill(at, &name);
                     self.sky.on_kill(at, &name);
                     self.lines.on_kill(&name);
+                    self.guides.on_kill(at, &name);
                 }
             }
             _ => {}

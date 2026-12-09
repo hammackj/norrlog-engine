@@ -1178,6 +1178,9 @@ impl Engine {
         self.quests
             .sky_tracker_mut()
             .set_definitions(fresh.quests.sky_tracker().definitions().to_vec());
+        // The guides are the caller's and not in the checkpoint at all.
+        self.quests
+            .set_guides(fresh.quests.guide_tracker().guides().to_vec());
 
         // The checkpoint's sums are rebuilt rather than trusted.
         self.settled = FightSums::default();

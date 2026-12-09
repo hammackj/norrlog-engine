@@ -3,6 +3,18 @@
 use super::*;
 
 impl Engine {
+    /// The step-by-step guides to tick. Only the names they use are kept as
+    /// the log is read, so set them before reading it; guides changed
+    /// afterwards see only what is read from then on.
+    pub fn set_guides(&mut self, guides: Vec<norrlog_core::guide::Guide>) {
+        self.quests.set_guides(guides);
+    }
+
+    /// Progress on the guides set.
+    pub fn guides(&self) -> norrlog_core::guide::GuideReport {
+        self.quests.guides()
+    }
+
     /// Sky turn-ins seen in this log, for the history database.
     ///
     /// Each is identified by quest, time and
