@@ -624,6 +624,10 @@ pub struct Engine {
     /// eqldb runs, so a kill is credited to a quest by one rule.
     quests: norrlog_core::collect::QuestCollector,
     aa: AaCatalog,
+    /// AAs as the game's own data describes them, the caller's; never in a
+    /// checkpoint. See [`Engine::set_game_aas`].
+    #[serde(skip)]
+    game_aas: Vec<norrlog_core::aa::KnownAa>,
     /// Private conversations: never written into a checkpoint, which would
     /// be one more copy of them beside the log. After a restore,
     /// [`Engine::read_tells`] reads them back from the log itself.
@@ -904,6 +908,7 @@ impl Engine {
                 SkyTracker::new(),
             ),
             aa: AaCatalog::new(),
+            game_aas: Vec::new(),
             tells: TellTracker::new(),
             npcs: NpcTracker::new(),
             charm_failures: Vec::new(),
@@ -1179,6 +1184,8 @@ impl Engine {
         self.quests
             .sky_tracker_mut()
             .set_definitions(fresh.quests.sky_tracker().definitions().to_vec());
+        // The game's AAs too.
+        self.game_aas = std::mem::take(&mut fresh.game_aas);
         // The guides are the caller's and not in the checkpoint at all.
         self.quests
             .set_guides(fresh.quests.guide_tracker().guides().to_vec());

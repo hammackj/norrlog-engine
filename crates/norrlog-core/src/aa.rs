@@ -88,6 +88,20 @@ pub struct AaRank {
     pub description: String,
 }
 
+/// An ability as the game's own data describes it, beside `/alt list`:
+/// for example the server's AA messages, which are not capped as the dump
+/// is. Merged into the report by name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct KnownAa {
+    pub name: String,
+    /// The ranks known, each by its number; there may be gaps.
+    pub ranks: Vec<AaRank>,
+    /// The ladder's top rank, when the top has been seen.
+    pub top: Option<u32>,
+    /// The rank held, when the source says.
+    pub held: Option<u32>,
+}
+
 /// An ability as described by `/alt list`, with what we know you own.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AaAbility {
@@ -113,6 +127,13 @@ pub struct AaAbility {
     pub cost_to_finish: Option<u32>,
     /// Owned more ranks than the dump listed — proof the ladder is cut short.
     pub truncated: bool,
+    /// The ladder's top rank, when the game's own data has shown it.
+    #[serde(default)]
+    pub top: Option<u32>,
+    /// Ranks filled in from the game's own data ([`KnownAa`]) rather than
+    /// the dump; an ability with none in the dump has id 0.
+    #[serde(default)]
+    pub from_game: bool,
 }
 
 /// Everything the AA catalogue view shows.
@@ -127,6 +148,9 @@ pub struct AaReport {
     pub undescribed: Vec<String>,
     /// Total cost of every unowned rank we can actually see.
     pub visible_cost_to_finish: u32,
+    /// Abilities the game's own data added to or filled in.
+    #[serde(default)]
+    pub from_game: usize,
 }
 
 /// Accumulates `/alt list` dumps and matches them against purchases.
@@ -218,7 +242,14 @@ impl AaCatalog {
     /// the same rule as a finished one (the longer ladder wins), so a log
     /// that ends mid-dump, or a report asked for before the next line, sees
     /// it. An entry still waiting for its cost line adds nothing.
-    pub fn report(&self, owned: &HashMap<String, (u32, u32)>) -> AaReport {
+    pub fn report(&self, owned: &HashMap<String, (u32, u32)>, game: &[KnownAa]) -> AaReport {
+        // Toggles are left to the dump: the game files each half apart, and
+        // the dump's one ladder is how they are counted here.
+        let game: HashMap<String, &KnownAa> = game
+            .iter()
+            .filter(|k| toggle_parts(&k.name).is_none())
+            .map(|k| (k.name.to_lowercase(), k))
+            .collect();
         let mut abilities: Vec<AaAbility> = self
             .known
             .iter()
@@ -227,12 +258,16 @@ impl AaCatalog {
                     Some(reading) if self.in_dump > 0 && reading.len() > ranks.len() => reading,
                     _ => ranks,
                 };
+                let known = game.get(&name.to_lowercase()).copied();
                 // Purchases are folded under the base name, so a toggle's
                 // catalogue entry has to look itself up without its suffix or
                 // it reports owning nothing.
                 let toggle = toggle_parts(name);
                 let lookup = toggle.map(|(b, _)| b).unwrap_or(name).to_lowercase();
                 let (owned_rank, spent) = owned.get(&lookup).copied().unwrap_or((0, 0));
+                if let Some(k) = known {
+                    return filled(*id, name, ranks, k, owned_rank, spent);
+                }
                 let truncated = owned_rank as usize > ranks.len();
                 AaAbility {
                     id: *id,
@@ -255,9 +290,21 @@ impl AaCatalog {
                     spent,
                     truncated,
                     ranks: ranks.clone(),
+                    top: None,
+                    from_game: false,
                 }
             })
             .collect();
+        // What the game knows that no dump listed.
+        let dumped: std::collections::HashSet<String> =
+            self.known.values().map(|(n, _)| n.to_lowercase()).collect();
+        for (lower, k) in &game {
+            if dumped.contains(lower) {
+                continue;
+            }
+            let (owned_rank, spent) = owned.get(lower).copied().unwrap_or((0, 0));
+            abilities.push(filled(0, &k.name, &[], k, owned_rank, spent));
+        }
 
         // Unfinished and cheapest-to-finish first: that is the buy list.
         abilities.sort_by(|a, b| {
@@ -284,6 +331,7 @@ impl AaCatalog {
                 let base = toggle_parts(n).map(|(b, _)| b.to_lowercase());
                 std::iter::once(n.to_lowercase()).chain(base)
             })
+            .chain(game.keys().cloned())
             .collect();
         let mut undescribed: Vec<String> = owned
             .iter()
@@ -293,12 +341,60 @@ impl AaCatalog {
         undescribed.sort();
 
         AaReport {
+            from_game: abilities.iter().filter(|a| a.from_game).count(),
             visible_cost_to_finish: abilities.iter().filter_map(|a| a.cost_to_finish).sum(),
             last_dump_entries: self.dump_entries(),
             dump_probably_truncated: self.dump_entries() >= DUMP_CAP,
             undescribed,
             abilities,
         }
+    }
+}
+
+/// An ability with the game's own data folded in: the dump's ranks where it
+/// listed them, the game's where it did not; the rank held is the higher of
+/// the log's purchases and what the game says.
+fn filled(
+    id: u32,
+    name: &str,
+    dumped: &[AaRank],
+    k: &KnownAa,
+    log_rank: u32,
+    spent: u32,
+) -> AaAbility {
+    let mut by_rank: std::collections::BTreeMap<u32, AaRank> =
+        k.ranks.iter().map(|r| (r.rank, r.clone())).collect();
+    for r in dumped {
+        let mut r = r.clone();
+        if r.description.is_empty() {
+            if let Some(g) = by_rank.get(&r.rank) {
+                r.description = g.description.clone();
+            }
+        }
+        by_rank.insert(r.rank, r);
+    }
+    let ranks: Vec<AaRank> = by_rank.into_values().collect();
+    let owned_rank = log_rank.max(k.held.unwrap_or(0));
+    let highest = ranks.last().map(|r| r.rank).unwrap_or(0);
+    let truncated = owned_rank > highest;
+    // The cost to the top, when every rank above the one held is known and
+    // so is the top; without the top, as far as is known, as the dump does.
+    let top = k.top.unwrap_or(highest);
+    let above = |r: &&AaRank| r.rank > owned_rank && r.rank <= top;
+    let complete = ranks.iter().filter(above).count() as u32 == top.saturating_sub(owned_rank);
+    AaAbility {
+        id,
+        name: name.to_string(),
+        is_toggle: false,
+        real_owned_rank: owned_rank,
+        cost_to_finish: (!truncated && complete)
+            .then(|| ranks.iter().filter(above).map(|r| r.cost).sum()),
+        owned_rank,
+        spent,
+        truncated,
+        ranks,
+        top: k.top,
+        from_game: true,
     }
 }
 
@@ -333,7 +429,7 @@ mod tests {
                 (3815, "Destructive Cascade", 6),
             ],
         );
-        let r = c.report(&owned(&[("Destructive Cascade", 2, 6)]));
+        let r = c.report(&owned(&[("Destructive Cascade", 2, 6)]), &[]);
         assert_eq!(r.abilities.len(), 1);
         let d = &r.abilities[0];
         assert_eq!(d.ranks.len(), 3);
@@ -356,7 +452,7 @@ mod tests {
             &mut c,
             &[(434, "Steadfast Will", 6), (434, "Steadfast Will", 3)],
         );
-        let r = c.report(&owned(&[("Steadfast Will", 6, 16)]));
+        let r = c.report(&owned(&[("Steadfast Will", 6, 16)]), &[]);
         let s = &r.abilities[0];
         assert!(s.truncated, "rank 6 owned but only 2 ranks listed");
         assert_eq!(
@@ -372,7 +468,7 @@ mod tests {
         let d = [(40, "Combat Fury", 2), (40, "Combat Fury", 3)];
         feed(&mut c, &d);
         feed(&mut c, &d);
-        assert_eq!(c.report(&owned(&[])).abilities[0].ranks.len(), 2);
+        assert_eq!(c.report(&owned(&[]), &[]).abilities[0].ranks.len(), 2);
     }
 
     /// A later, fuller dump wins; a shorter one never erases what we saw.
@@ -384,10 +480,10 @@ mod tests {
             &mut c,
             &[(1, "Innate Eminence", 3), (1, "Innate Eminence", 5)],
         );
-        assert_eq!(c.report(&owned(&[])).abilities[0].ranks.len(), 2);
+        assert_eq!(c.report(&owned(&[]), &[]).abilities[0].ranks.len(), 2);
         feed(&mut c, &[(1, "Innate Eminence", 3)]);
         assert_eq!(
-            c.report(&owned(&[])).abilities[0].ranks.len(),
+            c.report(&owned(&[]), &[]).abilities[0].ranks.len(),
             2,
             "a shorter later dump must not lose ranks"
         );
@@ -399,20 +495,23 @@ mod tests {
         c.on_entry(40, "Combat Fury");
         c.on_cost(3, "");
         // No line after it: the log ended, or the report came first.
-        let r = c.report(&owned(&[]));
+        let r = c.report(&owned(&[]), &[]);
         assert_eq!(r.abilities[0].ranks.len(), 1);
         assert_eq!(r.abilities[0].cost_to_finish, Some(3));
         assert_eq!(r.last_dump_entries, 1);
         // A row with no cost line yet adds no rank.
         c.on_entry(40, "Combat Fury");
-        assert_eq!(c.report(&owned(&[])).abilities[0].ranks.len(), 1);
+        assert_eq!(c.report(&owned(&[]), &[]).abilities[0].ranks.len(), 1);
         c.on_cost(4, "");
-        assert_eq!(c.report(&owned(&[])).abilities[0].cost_to_finish, Some(7));
+        assert_eq!(
+            c.report(&owned(&[]), &[]).abilities[0].cost_to_finish,
+            Some(7)
+        );
         // Ending the dump changes nothing; reading it again doubles nothing.
         c.on_other();
-        assert_eq!(c.report(&owned(&[])).abilities[0].ranks.len(), 2);
+        assert_eq!(c.report(&owned(&[]), &[]).abilities[0].ranks.len(), 2);
         feed(&mut c, &[(40, "Combat Fury", 3), (40, "Combat Fury", 4)]);
-        let r = c.report(&owned(&[]));
+        let r = c.report(&owned(&[]), &[]);
         assert_eq!(r.abilities[0].ranks.len(), 2);
         assert_eq!(r.abilities[0].cost_to_finish, Some(7));
     }
@@ -423,7 +522,7 @@ mod tests {
         let entries: Vec<(u32, &str, u32)> =
             (0..DUMP_CAP as u32).map(|i| (i, "Filler", 1)).collect();
         feed(&mut c, &entries);
-        let r = c.report(&owned(&[]));
+        let r = c.report(&owned(&[]), &[]);
         assert_eq!(r.last_dump_entries, DUMP_CAP);
         assert!(r.dump_probably_truncated);
     }
@@ -432,10 +531,10 @@ mod tests {
     fn abilities_bought_but_never_described_are_listed() {
         let mut c = AaCatalog::new();
         feed(&mut c, &[(40, "Combat Fury", 2)]);
-        let r = c.report(&owned(&[
-            ("Combat Fury", 1, 2),
-            ("Hastened Whatever", 3, 0),
-        ]));
+        let r = c.report(
+            &owned(&[("Combat Fury", 1, 2), ("Hastened Whatever", 3, 0)]),
+            &[],
+        );
         assert_eq!(r.undescribed, vec!["hastened whatever"]);
     }
 
@@ -450,7 +549,7 @@ mod tests {
         let mut c = AaCatalog::new();
         feed(&mut c, &[(152, "Symphonic Aura: Enabled", 0)]);
         // Purchases arrive already folded, under the base name.
-        let r = c.report(&owned(&[("Symphonic Aura", 10, 12)]));
+        let r = c.report(&owned(&[("Symphonic Aura", 10, 12)]), &[]);
         let a = &r.abilities[0];
         assert_eq!(a.name, "Symphonic Aura", "shown as the player knows it");
         assert!(a.is_toggle);
@@ -487,8 +586,69 @@ mod tests {
     fn finished_abilities_sort_below_unfinished_ones() {
         let mut c = AaCatalog::new();
         feed(&mut c, &[(1, "Done", 5), (2, "Cheap", 1), (3, "Dear", 9)]);
-        let r = c.report(&owned(&[("Done", 1, 5)]));
+        let r = c.report(&owned(&[("Done", 1, 5)]), &[]);
         let names: Vec<&str> = r.abilities.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, vec!["Cheap", "Dear", "Done"]);
+    }
+
+    fn rank(rank: u32, cost: u32, description: &str) -> AaRank {
+        AaRank {
+            rank,
+            cost,
+            description: description.into(),
+        }
+    }
+
+    /// The game's data fills the ladder past where the dump stopped, says
+    /// where the top is, and can say what is held when the log cannot.
+    #[test]
+    fn the_game_s_ranks_fill_a_ladder_the_dump_cut_short() {
+        let mut c = AaCatalog::new();
+        feed(
+            &mut c,
+            &[(80, "Steadfast Will", 2), (80, "Steadfast Will", 4)],
+        );
+        let game = [KnownAa {
+            name: "Steadfast Will".into(),
+            ranks: vec![rank(2, 4, "two"), rank(3, 6, "three"), rank(4, 6, "four")],
+            top: Some(4),
+            held: Some(2),
+        }];
+        let r = c.report(&owned(&[]), &game);
+        let a = &r.abilities[0];
+        assert_eq!(a.id, 80);
+        let got: Vec<(u32, u32)> = a.ranks.iter().map(|r| (r.rank, r.cost)).collect();
+        assert_eq!(got, [(1, 2), (2, 4), (3, 6), (4, 6)]);
+        // The dump said nothing of rank 2's text; the game did.
+        assert_eq!(a.ranks[1].description, "two");
+        assert_eq!((a.owned_rank, a.top, a.truncated), (2, Some(4), false));
+        assert_eq!(a.cost_to_finish, Some(12));
+        assert!(a.from_game);
+        assert_eq!(r.from_game, 1);
+        // A purchase in the log above what the game last said wins.
+        let r = c.report(&owned(&[("Steadfast Will", 3, 6)]), &game);
+        assert_eq!(
+            (r.abilities[0].owned_rank, r.abilities[0].cost_to_finish),
+            (3, Some(6))
+        );
+    }
+
+    /// An AA no dump listed is added from the game's data; a ladder with a
+    /// gap above the rank held has no cost to finish.
+    #[test]
+    fn the_game_adds_what_no_dump_listed() {
+        let c = AaCatalog::new();
+        let game = [KnownAa {
+            name: "Harm Touch".into(),
+            ranks: vec![rank(7, 0, ""), rank(11, 3, "")],
+            top: Some(12),
+            held: Some(10),
+        }];
+        let r = c.report(&owned(&[("Harm Touch", 11, 3)]), &game);
+        let a = &r.abilities[0];
+        assert_eq!((a.id, a.name.as_str(), a.owned_rank), (0, "Harm Touch", 11));
+        // Rank 12 is not known: what is left cannot be priced.
+        assert_eq!(a.cost_to_finish, None);
+        assert!(r.undescribed.is_empty());
     }
 }

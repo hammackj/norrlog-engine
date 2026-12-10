@@ -197,7 +197,16 @@ impl Engine {
         (kills, encs, levels, aa)
     }
 
-    /// The AA catalogue from `/alt list`, matched against what has been bought.
+    /// AAs as the game's own data describes them (every rank, past where
+    /// `/alt list` stops), for [`Engine::aa_report`] to fold in by name.
+    /// Not read from the log, so set at any time.
+    pub fn set_game_aas(&mut self, aas: Vec<norrlog_core::aa::KnownAa>) {
+        self.game_aas = aas;
+    }
+
+    /// The AA catalogue from `/alt list`, with the game's own AA data set by
+    /// [`Engine::set_game_aas`] folded in, matched against what has been
+    /// bought.
     pub fn aa_report(&self) -> AaReport {
         let owned: std::collections::HashMap<String, (u32, u32)> = self
             .exp
@@ -207,7 +216,7 @@ impl Engine {
             // way — a toggle's rank 5 sits at position 10 in the dump.
             .map(|p| (p.ability.to_lowercase(), (p.client_rank, p.spent)))
             .collect();
-        self.aa.report(&owned)
+        self.aa.report(&owned, &self.game_aas)
     }
 
     /// Private conversations, threaded by correspondent.
