@@ -74,6 +74,20 @@ pub const TRACKED_BOSSES: &[(&str, &[&str])] = &[
     // Sebilis's named, the first of the Kunark raids. Its weekly task pays
     // [`VOID_FRAGMENT`] rather than [`VOID_CURRENCY`].
     ("Trakanon", &["trakanon"]),
+    // Skyfire's three dragons, which the fragment task names as one raid:
+    // on 2026-12-10 Severilous, Talendor and Gorenaire fell inside three
+    // minutes and `Fragment of the Void - Guardians of the Peak - Weekly`
+    // updated four seconds after the last. Any of them marks the row, so a
+    // clear counts three kills.
+    (
+        "Guardians of the Peak",
+        &[
+            "guardians of the peak",
+            "severilous",
+            "talendor",
+            "gorenaire",
+        ],
+    ),
     // The log writes the full title, "Innoruuk, the Prince of Hate".
     (
         "Innoruuk",
@@ -1141,6 +1155,13 @@ mod tests {
         // A grant line on the same second is the same fragment, not a second.
         t.on_item_granted(at, VOID_FRAGMENT);
         assert_eq!(t.report(at + 60).void_fragment.earned_this_week, 1);
+
+        // Skyfire's task names the raid, and the grid row is that raid.
+        assert_eq!(
+            fragment_task_boss("Fragment of the Void - Guardians of the Peak - Weekly").as_deref(),
+            Some("Guardians of the Peak")
+        );
+        assert_eq!(canonical_boss("Gorenaire"), Some("Guardians of the Peak"));
 
         // An untracked Kunark raid is still named as the task writes it.
         t.on_task_updated(at + DAY, "Fragment of the Void - Venril Sathir - Weekly");
