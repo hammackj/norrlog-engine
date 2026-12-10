@@ -377,11 +377,13 @@ fn filled(
     let owned_rank = log_rank.max(k.held.unwrap_or(0));
     let highest = ranks.last().map(|r| r.rank).unwrap_or(0);
     let truncated = owned_rank > highest;
-    // The cost to the top, when every rank above the one held is known and
-    // so is the top; without the top, as far as is known, as the dump does.
+    // The cost to the top, only when the top is known and so is every rank
+    // between it and the one held: a ladder whose top the game has not shown
+    // is not finished just because its known ranks are bought.
     let top = k.top.unwrap_or(highest);
     let above = |r: &&AaRank| r.rank > owned_rank && r.rank <= top;
-    let complete = ranks.iter().filter(above).count() as u32 == top.saturating_sub(owned_rank);
+    let complete = k.top.is_some()
+        && ranks.iter().filter(above).count() as u32 == top.saturating_sub(owned_rank);
     AaAbility {
         id,
         name: name.to_string(),
@@ -650,5 +652,13 @@ mod tests {
         // Rank 12 is not known: what is left cannot be priced.
         assert_eq!(a.cost_to_finish, None);
         assert!(r.undescribed.is_empty());
+        // Every known rank bought, but the top never shown: not finished.
+        let game = [KnownAa {
+            top: None,
+            ranks: vec![rank(10, 3, ""), rank(11, 3, "")],
+            ..game[0].clone()
+        }];
+        let r = c.report(&owned(&[("Harm Touch", 11, 3)]), &game);
+        assert_eq!(r.abilities[0].cost_to_finish, None);
     }
 }
