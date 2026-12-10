@@ -110,6 +110,17 @@ pub struct GuideStep {
     pub get: Vec<String>,
     #[serde(default)]
     pub kill: Vec<String>,
+    /// The step of another guide this one copies: a route through several
+    /// guides at once ("All The Epics At Once") is made of them.
+    #[serde(default)]
+    pub from: Option<StepRef>,
+}
+
+/// A step of a guide, by slug and id.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepRef {
+    pub guide: String,
+    pub step: String,
 }
 
 impl Guide {
@@ -378,15 +389,80 @@ impl GuideTracker {
     /// Progress, with the steps the player ticked by hand: step ids by
     /// slug. A tick counts as a step done for what comes before it and for
     /// where the player is, but says nothing about when.
+    ///
+    /// A step copied from another guide (`from`) is that guide's step: it
+    /// is evaluated there, in that guide's order, and shown here as it
+    /// stands there. A tick on the copy is a tick on the original, so one
+    /// hand-in or one click shows in both. The route's order is not a
+    /// quest's: its "current" is simply its first step not yet done.
     pub fn report_ticked(&self, ticks: &HashMap<String, HashSet<String>>) -> GuideReport {
         let none = HashSet::new();
-        GuideReport {
-            guides: self
-                .guides
-                .iter()
-                .map(|g| self.evaluate(g, ticks.get(&g.slug).unwrap_or(&none)))
-                .collect(),
+        let mut ticks = ticks.clone();
+        for g in &self.guides {
+            for (id, s) in g.steps() {
+                if let Some(f) = &s.from {
+                    if ticks.get(&g.slug).is_some_and(|t| t.contains(&id)) {
+                        ticks
+                            .entry(f.guide.clone())
+                            .or_default()
+                            .insert(f.step.clone());
+                    }
+                }
+            }
         }
+        let mut guides: Vec<GuideProgress> = self
+            .guides
+            .iter()
+            .map(|g| self.evaluate(g, ticks.get(&g.slug).unwrap_or(&none)))
+            .collect();
+        let copied: Vec<(usize, Vec<Option<StepProgress>>)> = self
+            .guides
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.steps().any(|(_, s)| s.from.is_some()))
+            .map(|(i, g)| {
+                let from = g
+                    .steps()
+                    .map(|(_, s)| {
+                        let f = s.from.as_ref()?;
+                        guides
+                            .iter()
+                            .find(|o| o.slug == f.guide)?
+                            .steps
+                            .iter()
+                            .find(|o| o.id == f.step)
+                            .cloned()
+                    })
+                    .collect();
+                (i, from)
+            })
+            .collect();
+        for (i, from) in copied {
+            let g = &mut guides[i];
+            for (step, src) in g.steps.iter_mut().zip(from) {
+                if let Some(src) = src {
+                    step.state = src.state;
+                    step.at = src.at;
+                    step.how = src.how;
+                    step.by_hand = src.by_hand;
+                }
+            }
+            g.current = g
+                .steps
+                .iter()
+                .find(|s| s.state == StepState::Todo)
+                .map(|s| s.id.clone())
+                .filter(|_| g.steps.iter().any(|s| s.state != StepState::Todo));
+            g.done = g
+                .steps
+                .iter()
+                .filter(|s| s.state != StepState::Todo)
+                .count();
+            g.started_at = g.steps.iter().filter_map(|s| s.at).min();
+            // Names are checked in the guides they come from.
+            g.unseen.clear();
+        }
+        GuideReport { guides }
     }
 
     fn evaluate(&self, g: &Guide, ticked: &HashSet<String>) -> GuideProgress {
@@ -881,6 +957,40 @@ mod tests {
         assert_eq!(g.steps[3].part, "The Drunken Shaman");
         assert_eq!(g.steps[3].action, "Follow Bondl.");
         assert!(g.unseen.is_empty(), "a hand tick vouches for nothing");
+    }
+
+    /// A route through several guides shows each step as it stands in its
+    /// own guide, and a tick on the route is a tick there too.
+    #[test]
+    fn a_route_step_is_the_step_it_copies() {
+        const ROUTE: &str = r#"{"name": "All", "parts": [{"steps": [
+         {"kind": "travel", "do": "Follow Bondl.", "from": {"guide": "epic-shaman", "step": "2.2"}},
+         {"kind": "give", "npc": "Bondl Felligan", "give": ["Tiny Gem"], "from": {"guide": "epic-shaman", "step": "2.1"}},
+         {"kind": "kill", "kill": ["Capt Surestout"], "from": {"guide": "epic-shaman", "step": "1.1"}}
+        ]}]}"#;
+        let mut t = GuideTracker::new();
+        t.set_guides(vec![
+            Guide::parse("epic-shaman", SHAMAN).unwrap(),
+            Guide::parse("all-epics", ROUTE).unwrap(),
+        ]);
+        t.on_offer("Bondl Felligan", "Tiny Gem", 1);
+        t.on_trade_complete(100, "Bondl Felligan");
+        let ticks = HashMap::from([("all-epics".to_string(), HashSet::from(["1.1".to_string()]))]);
+        let r = t.report_ticked(&ticks);
+        let route = r.guides.iter().find(|g| g.slug == "all-epics").unwrap();
+        let states: Vec<StepState> = route.steps.iter().map(|s| s.state).collect();
+        // The route's first step is ticked in the epic itself; its second
+        // is the hand-in the log saw; its third, earlier in the epic, is
+        // implied there.
+        assert_eq!(
+            states,
+            [StepState::Ticked, StepState::Seen, StepState::Implied]
+        );
+        assert_eq!(route.done, 3);
+        assert_eq!(route.current, None);
+        let epic = r.guides.iter().find(|g| g.slug == "epic-shaman").unwrap();
+        assert_eq!(epic.steps[3].state, StepState::Ticked);
+        assert_eq!(epic.current.as_deref(), Some("2.3"));
     }
 
     #[test]
