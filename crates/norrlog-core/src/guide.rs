@@ -381,6 +381,21 @@ impl GuideTracker {
         }
     }
 
+    /// Where a tick on `slug`'s step `id` belongs: the step it copies, for
+    /// a route's step, whose own id changes whenever the route is rebuilt;
+    /// otherwise the step itself.
+    pub fn tick_target(&self, slug: &str, id: &str) -> StepRef {
+        self.guides
+            .iter()
+            .find(|g| g.slug == slug)
+            .and_then(|g| g.steps().find(|(i, _)| i == id))
+            .and_then(|(_, s)| s.from.clone())
+            .unwrap_or_else(|| StepRef {
+                guide: slug.to_string(),
+                step: id.to_string(),
+            })
+    }
+
     /// Progress on every guide set.
     pub fn report(&self) -> GuideReport {
         self.report_ticked(&HashMap::new())
@@ -991,6 +1006,16 @@ mod tests {
         let epic = r.guides.iter().find(|g| g.slug == "epic-shaman").unwrap();
         assert_eq!(epic.steps[3].state, StepState::Ticked);
         assert_eq!(epic.current.as_deref(), Some("2.3"));
+        let to = t.tick_target("all-epics", "1.1");
+        assert_eq!(
+            (to.guide.as_str(), to.step.as_str()),
+            ("epic-shaman", "2.2")
+        );
+        let to = t.tick_target("epic-shaman", "1.2");
+        assert_eq!(
+            (to.guide.as_str(), to.step.as_str()),
+            ("epic-shaman", "1.2")
+        );
     }
 
     #[test]

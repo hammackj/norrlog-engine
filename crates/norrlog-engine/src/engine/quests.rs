@@ -15,6 +15,12 @@ impl Engine {
         self.quests.guides()
     }
 
+    /// Where a tick on a guide's step belongs; see
+    /// [`norrlog_core::guide::GuideTracker::tick_target`].
+    pub fn guide_tick_target(&self, slug: &str, id: &str) -> norrlog_core::guide::StepRef {
+        self.quests.guide_tracker().tick_target(slug, id)
+    }
+
     /// Progress on the guides with the player's ticks, step ids by slug.
     pub fn guides_ticked(
         &self,
