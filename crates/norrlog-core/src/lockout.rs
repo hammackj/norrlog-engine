@@ -71,6 +71,9 @@ pub const TRACKED_BOSSES: &[(&str, &[&str])] = &[
     // is left out by the exact-name match, as it must be — killing the pet is
     // not killing the boss.
     ("Phinigel Autropos", &["phinigel autropos", "phinigel"]),
+    // Sebilis's named, the first of the Kunark raids. Its weekly task pays
+    // [`VOID_FRAGMENT`] rather than [`VOID_CURRENCY`].
+    ("Trakanon", &["trakanon"]),
     // The log writes the full title, "Innoruuk, the Prince of Hate".
     (
         "Innoruuk",
@@ -183,6 +186,10 @@ pub struct LockoutReport {
     pub current_build: String,
     /// Progress against the weekly cap on the void reward currency.
     pub void_currency: VoidCurrency,
+    /// Progress against the weekly cap on [`VOID_FRAGMENT`], the Kunark
+    /// raids' reward. Same shape as `void_currency`.
+    #[serde(default)]
+    pub void_fragment: VoidCurrency,
 }
 
 /// The reward currency the void bosses hand out, and how many a week you can
@@ -206,6 +213,38 @@ pub const VOID_CURRENCY_CAP: u32 = 3;
 /// The task family that pays out [`VOID_CURRENCY`], as the client names it.
 const VOID_TASK_PREFIX: &str = "Potential of the Void - ";
 const VOID_TASK_SUFFIX: &str = " - Weekly";
+
+/// The reward the Kunark raids pay, which takes a +10 item to +11.
+///
+/// Unlike [`VOID_CURRENCY`] the client writes no "You have been given" line
+/// for it: Trakanon's kill on 2026-12-10 updated
+/// `Fragment of the Void - Trakanon - Weekly` and nothing else. So a completed
+/// fragment task is counted as one earned, and a grant line, should a later
+/// patch add one, counts only when no completion shares its second.
+pub const VOID_FRAGMENT: &str = "Void Fragment of the Beyond";
+
+/// How many [`VOID_FRAGMENT`] can be earned in one weekly period: two, as
+/// the player has it from play and General chat agrees.
+pub const VOID_FRAGMENT_CAP: u32 = 2;
+
+const FRAGMENT_TASK_PREFIX: &str = "Fragment of the Void - ";
+
+/// Which raid a fragment task is for, if it is one.
+///
+/// Resolved through the boss table where it can be, and kept as the task
+/// writes it otherwise: the Kunark raids are not all tracked bosses yet, and
+/// a fragment earned from one of those still counts against the cap.
+pub fn fragment_task_boss(task: &str) -> Option<String> {
+    let inner = task
+        .trim()
+        .strip_prefix(FRAGMENT_TASK_PREFIX)?
+        .strip_suffix(VOID_TASK_SUFFIX)?
+        .trim();
+    if inner.is_empty() {
+        return None;
+    }
+    Some(canonical_boss(inner).map_or_else(|| inner.to_string(), str::to_string))
+}
 
 /// Which boss a void task is for, if it is one.
 ///
@@ -390,6 +429,14 @@ pub struct LockoutTracker {
     /// Void tasks completed, as (when, boss). The completion lands on the same
     /// second as the reward, which is what ties a grant to a boss.
     void_done: Vec<(i64, String)>,
+    /// [`VOID_FRAGMENT`] grant lines, should the client ever write one.
+    #[serde(default)]
+    fragment_grants: Vec<i64>,
+    /// Fragment tasks taken and completed, as (when, raid boss).
+    #[serde(default)]
+    fragment_taken: Vec<(i64, String)>,
+    #[serde(default)]
+    fragment_done: Vec<(i64, String)>,
     /// The player's clock against UTC, once measured; see [`day_start_at`].
     #[serde(skip)]
     utc_offset: Option<i64>,
@@ -543,6 +590,7 @@ impl LockoutTracker {
             // Filled in by the caller, which owns the class detector.
             current_build: String::new(),
             void_currency: self.void_currency(ws),
+            void_fragment: self.void_fragment(ws),
         }
     }
 
@@ -552,7 +600,13 @@ impl LockoutTracker {
     /// tally that counted quest rewards and tradeskill returns alongside it
     /// would answer no question at all.
     pub fn on_item_granted(&mut self, timestamp: i64, item: &str) {
-        if !item.trim().eq_ignore_ascii_case(VOID_CURRENCY) {
+        let item = item.trim();
+        if item.eq_ignore_ascii_case(VOID_FRAGMENT) {
+            self.fragment_grants.push(timestamp);
+            self.fragment_grants.sort_unstable();
+            return;
+        }
+        if !item.eq_ignore_ascii_case(VOID_CURRENCY) {
             return;
         }
         self.void_grants.push(timestamp);
@@ -562,7 +616,9 @@ impl LockoutTracker {
     /// Note a void task being taken — which is what zoning into its raid
     /// zone does.
     pub fn on_task_assigned(&mut self, timestamp: i64, task: &str) {
-        if let Some(boss) = void_task_boss(task) {
+        if let Some(boss) = fragment_task_boss(task) {
+            self.fragment_taken.push((timestamp, boss));
+        } else if let Some(boss) = void_task_boss(task) {
             self.void_taken.push((timestamp, boss.to_string()));
         }
     }
@@ -575,7 +631,9 @@ impl LockoutTracker {
     /// inferring one from the other would double-count the moment a task ever
     /// gains a second step.
     pub fn on_task_updated(&mut self, timestamp: i64, task: &str) {
-        if let Some(boss) = void_task_boss(task) {
+        if let Some(boss) = fragment_task_boss(task) {
+            self.fragment_done.push((timestamp, boss));
+        } else if let Some(boss) = void_task_boss(task) {
             self.void_done.push((timestamp, boss.to_string()));
         }
     }
@@ -613,22 +671,7 @@ impl LockoutTracker {
         // rather than the task instance because re-entering the zone assigns
         // it again, and three visits to a boss you have not killed is one
         // piece of unfinished business, not three.
-        let paid: std::collections::BTreeSet<&str> = self
-            .void_done
-            .iter()
-            .filter(|(t, _)| in_week(*t))
-            .map(|(_, b)| b.as_str())
-            .collect();
-        let mut open: Vec<VoidTask> = Vec::new();
-        for (at, boss) in self.void_taken.iter().filter(|(t, _)| in_week(*t)) {
-            if paid.contains(boss.as_str()) || open.iter().any(|o| o.boss == *boss) {
-                continue;
-            }
-            open.push(VoidTask {
-                boss: boss.clone(),
-                assigned: *at,
-            });
-        }
+        let open = open_tasks(&self.void_taken, &self.void_done, week_start);
 
         VoidCurrency {
             earned_this_week: earned,
@@ -642,6 +685,63 @@ impl LockoutTracker {
             all_time: self.void_grants.len(),
         }
     }
+
+    /// The week's [`VOID_FRAGMENT`]s: every completed fragment task, plus
+    /// any grant line no completion explains.
+    fn void_fragment(&self, week_start: i64) -> VoidCurrency {
+        let week_end = week_start + 7 * DAY;
+        let in_week = |t: i64| t >= week_start && t < week_end;
+        let mut all: Vec<VoidGrant> = self
+            .fragment_done
+            .iter()
+            .map(|(at, b)| VoidGrant {
+                at: *at,
+                boss: Some(b.clone()),
+            })
+            .collect();
+        for at in &self.fragment_grants {
+            if !self.fragment_done.iter().any(|(t, _)| t == at) {
+                all.push(VoidGrant {
+                    at: *at,
+                    boss: None,
+                });
+            }
+        }
+        all.sort_by_key(|g| g.at);
+        let all_time = all.len();
+        let this_week: Vec<VoidGrant> = all.into_iter().filter(|g| in_week(g.at)).collect();
+        let earned = this_week.len() as u32;
+        VoidCurrency {
+            earned_this_week: earned,
+            cap: VOID_FRAGMENT_CAP,
+            remaining: VOID_FRAGMENT_CAP.saturating_sub(earned),
+            this_week,
+            open_this_week: open_tasks(&self.fragment_taken, &self.fragment_done, week_start),
+            all_time,
+        }
+    }
+}
+
+/// Tasks taken in the week whose boss has not paid in it, one per boss.
+fn open_tasks(taken: &[(i64, String)], done: &[(i64, String)], week_start: i64) -> Vec<VoidTask> {
+    let week_end = week_start + 7 * DAY;
+    let in_week = |t: i64| t >= week_start && t < week_end;
+    let paid: std::collections::BTreeSet<&str> = done
+        .iter()
+        .filter(|(t, _)| in_week(*t))
+        .map(|(_, b)| b.as_str())
+        .collect();
+    let mut open: Vec<VoidTask> = Vec::new();
+    for (at, boss) in taken.iter().filter(|(t, _)| in_week(*t)) {
+        if paid.contains(boss.as_str()) || open.iter().any(|o| o.boss == *boss) {
+            continue;
+        }
+        open.push(VoidTask {
+            boss: boss.clone(),
+            assigned: *at,
+        });
+    }
+    open
 }
 
 #[cfg(test)]
@@ -1011,6 +1111,49 @@ mod tests {
         let v = t.report(TUE_RESET + 120).void_currency;
         assert_eq!(v.earned_this_week, 1, "the cap is on the item");
         assert_eq!(v.this_week[0].boss, None, "but nothing says what paid it");
+    }
+
+    /// Trakanon's weekly task pays a Void Fragment of the Beyond, with no
+    /// grant line: the completion is the reward. Two a week, kept apart from
+    /// Void-Touched Potential.
+    #[test]
+    fn a_fragment_task_counts_against_its_own_cap() {
+        let mut t = LockoutTracker::new();
+        let at = TUE_RESET + 2 * DAY;
+        let task = "Fragment of the Void - Trakanon - Weekly";
+        t.on_task_assigned(at - 900, task);
+        let v = t.report(at - 600).void_fragment;
+        assert_eq!(v.cap, VOID_FRAGMENT_CAP);
+        assert_eq!(v.open_this_week.len(), 1, "taken, Trakanon still standing");
+        assert_eq!(v.open_this_week[0].boss, "Trakanon");
+
+        t.on_task_updated(at, task);
+        let r = t.report(at + 60);
+        assert_eq!(r.void_fragment.earned_this_week, 1);
+        assert_eq!(r.void_fragment.remaining, 1);
+        assert_eq!(
+            r.void_fragment.this_week[0].boss.as_deref(),
+            Some("Trakanon")
+        );
+        assert!(r.void_fragment.open_this_week.is_empty());
+        assert_eq!(r.void_currency.earned_this_week, 0, "not Void-Touched");
+
+        // A grant line on the same second is the same fragment, not a second.
+        t.on_item_granted(at, VOID_FRAGMENT);
+        assert_eq!(t.report(at + 60).void_fragment.earned_this_week, 1);
+
+        // An untracked Kunark raid is still named as the task writes it.
+        t.on_task_updated(at + DAY, "Fragment of the Void - Venril Sathir - Weekly");
+        let v = t.report(at + DAY + 60).void_fragment;
+        assert_eq!(v.earned_this_week, 2);
+        assert_eq!(v.remaining, 0, "capped");
+        assert_eq!(v.this_week[1].boss.as_deref(), Some("Venril Sathir"));
+        assert_eq!(
+            t.report(TUE_RESET + 7 * DAY + 60)
+                .void_fragment
+                .earned_this_week,
+            0
+        );
     }
 
     /// Killing the boss's pet is not killing the boss.
