@@ -37,8 +37,9 @@
 //! is no sign of being on the quest, when the creature is a raid boss that
 //! dies every week.
 //!
-//! A step not seen, with a later one seen, was done without the log saying
-//! so — before the log began, or by hand — and is reported as implied.
+//! A step not seen, with a later one seen, is reported as implied: done
+//! before the log began, or gone round. The log cannot say which, so an
+//! implied step is not counted as done; the player ticks it if it was.
 //!
 //! # Names
 //!
@@ -468,11 +469,7 @@ impl GuideTracker {
                 .find(|s| s.state == StepState::Todo)
                 .map(|s| s.id.clone())
                 .filter(|_| g.steps.iter().any(|s| s.state != StepState::Todo));
-            g.done = g
-                .steps
-                .iter()
-                .filter(|s| s.state != StepState::Todo)
-                .count();
+            g.done = g.steps.iter().filter(|s| s.state.is_done()).count();
             g.started_at = g.steps.iter().filter_map(|s| s.at).min();
             // Names are checked in the guides they come from.
             g.unseen.clear();
@@ -573,7 +570,7 @@ impl GuideTracker {
             classes: g.classes.clone(),
             started_at: steps.iter().filter_map(|s| s.at).min(),
             current,
-            done: steps.iter().filter(|s| s.state != StepState::Todo).count(),
+            done: steps.iter().filter(|s| s.state.is_done()).count(),
             total: steps.len(),
             steps,
             unseen,
@@ -851,7 +848,8 @@ pub struct GuideProgress {
     /// The step after the last one seen or ticked; `None` before any is,
     /// and once the last step is.
     pub current: Option<String>,
-    /// Seen, ticked or implied.
+    /// Seen or ticked. Implied steps are not counted: see
+    /// [`StepState::Implied`].
     pub done: usize,
     pub total: usize,
     pub steps: Vec<StepProgress>,
@@ -867,8 +865,22 @@ pub enum StepState {
     /// Ticked by the player.
     Ticked,
     /// Not shown, but a later step is.
+    ///
+    /// Not done, only unexplained: a step the log missed is as often one
+    /// the player went round as one done before the log began. On
+    /// 2026-12-10 the monk epic's Balatin hand-in and part 4 were seen, and
+    /// part 3 came up implied for a player who never got its book. So it
+    /// is not counted in [`GuideProgress::done`], and the player ticks it if
+    /// it was done.
     Implied,
     Todo,
+}
+
+impl StepState {
+    /// Whether the step counts as done: seen in the log or ticked.
+    pub fn is_done(self) -> bool {
+        matches!(self, StepState::Seen | StepState::Ticked)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -968,7 +980,7 @@ mod tests {
         assert_eq!(g.steps[3].state, StepState::Ticked);
         assert_eq!(g.steps[0].state, StepState::Implied);
         assert_eq!(g.current.as_deref(), Some("2.3"));
-        assert_eq!(g.done, 4);
+        assert_eq!(g.done, 1, "the steps before are implied, not done");
         assert_eq!(g.steps[3].part, "The Drunken Shaman");
         assert_eq!(g.steps[3].action, "Follow Bondl.");
         assert!(g.unseen.is_empty(), "a hand tick vouches for nothing");
@@ -1001,7 +1013,7 @@ mod tests {
             states,
             [StepState::Ticked, StepState::Seen, StepState::Implied]
         );
-        assert_eq!(route.done, 3);
+        assert_eq!(route.done, 2, "the implied one is not counted");
         assert_eq!(route.current, None);
         let epic = r.guides.iter().find(|g| g.slug == "epic-shaman").unwrap();
         assert_eq!(epic.steps[3].state, StepState::Ticked);
