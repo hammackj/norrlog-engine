@@ -717,6 +717,21 @@ mod tests {
     use super::*;
     use crate::Parser;
 
+    /// A raid target is known by any of its spellings, case aside, and a
+    /// name that only contains one is not it.
+    #[test]
+    fn raid_targets_match_whole_names_only() {
+        assert_eq!(raid_target("Trakanon"), Some("Trakanon"));
+        assert_eq!(
+            raid_target("Innoruuk, the Prince of Hate"),
+            Some("Innoruuk")
+        );
+        assert_eq!(raid_target("Talendor"), Some("Guardians of the Peak"));
+        assert_eq!(raid_target("cazic thule"), Some("Cazic-Thule"));
+        assert_eq!(raid_target("Phinigel Autropos pet"), None);
+        assert_eq!(raid_target("a rat"), None);
+    }
+
     fn rule(id: &str, trigger: Trigger) -> AlertRule {
         AlertRule {
             id: id.to_string(),
