@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 (2026-12-14)
 
 - **Legends spells have their categories again.** The December Legends
   spell file has 191 columns. The 17 new ones come after the category, but
