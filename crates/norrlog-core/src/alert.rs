@@ -68,7 +68,12 @@ const RAID_TARGETS: &[(&str, &[&str])] = &[
     // Skyfire's three dragons, fought as one raid.
     (
         "Guardians of the Peak",
-        &["severilous", "talendor", "gorenaire"],
+        &[
+            "guardians of the peak",
+            "severilous",
+            "talendor",
+            "gorenaire",
+        ],
     ),
 ];
 
