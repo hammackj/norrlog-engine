@@ -315,6 +315,11 @@ pub struct Engine {
     cooldowns: norrlog_core::class_module::Cooldowns,
     /// The class whose reuse timers `cooldowns` was given.
     timers_for: Option<norrlog_core::class::Class>,
+    /// When `timers_for` was last checked, and the detector's
+    /// [`declarations`](ClassDetector::declarations) then. Not saved: a
+    /// resumed engine checks on its first line.
+    #[serde(skip)]
+    timers_checked: Option<(i64, usize)>,
     melody: norrlog_core::class_module::Melody,
     /// Every class's module, and the classes whose module the player has
     /// switched off (`class-modules.json`).
@@ -484,6 +489,7 @@ impl Engine {
             actor_classes: Default::default(),
             cooldowns: Default::default(),
             timers_for: None,
+            timers_checked: None,
             melody: Default::default(),
             class_modules: norrlog_core::class_module::all(),
             class_modules_off: Default::default(),

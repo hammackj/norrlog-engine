@@ -2,17 +2,33 @@
 
 use super::*;
 
+/// How much log time may pass before the timers' class is looked at again
+/// when nothing has stated it; see [`Engine::observe_cooldowns`].
+const CLASS_RECHECK_SECS: i64 = 60;
+
 impl Engine {
     // -- Class modules ------------------------------------------------------
 
     /// Feed the ability timers and the melody.
     pub(super) fn observe_cooldowns(&mut self, entry: &LogEntry) {
         let at = entry.timestamp;
-        let class = self.active_class();
-        if class != self.timers_for {
-            self.timers_for = class;
-            let timers = class.map(|c| self.class_timers(c)).unwrap_or_default();
-            self.cooldowns.set_timers(timers);
+        // Which class is played can take a scan of all the class evidence
+        // when the log states none, and asked on every line that made the
+        // first read of a long log slow down as it went. A statement or a
+        // loaded spell set is acted on at once; evidence alone shifts over
+        // hours, so a minute of log time between looks loses nothing.
+        let declared = self.classes.declarations();
+        let due = self
+            .timers_checked
+            .is_none_or(|(t, d)| d != declared || at < t || at - t >= CLASS_RECHECK_SECS);
+        if due {
+            self.timers_checked = Some((at, declared));
+            let class = self.active_class();
+            if class != self.timers_for {
+                self.timers_for = class;
+                let timers = class.map(|c| self.class_timers(c)).unwrap_or_default();
+                self.cooldowns.set_timers(timers);
+            }
         }
         match &entry.event {
             Event::Activated {

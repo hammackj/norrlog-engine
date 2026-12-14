@@ -1235,3 +1235,32 @@ fn session_meter_sums_every_fight() {
         .count();
     assert_eq!(giants, 1);
 }
+
+/// The timers' class is looked at again only now and then when nothing
+/// states it, but a class the game states is taken on the next line.
+#[test]
+fn a_stated_class_switches_the_timers_at_once() {
+    use norrlog_core::class::Class;
+    let mut e = Engine::new("Tharn".to_string(), SpellDb::empty());
+    feed(
+        &mut e,
+        &[
+            "[Tue Dec 01 17:20:00 2026] You have entered The Plane of Knowledge.",
+            "[Tue Dec 01 17:20:01 2026] [130 Rogue] Tharn (Wood Elf)",
+            "[Tue Dec 01 17:20:02 2026] You have entered The Plane of Knowledge.",
+        ],
+    );
+    assert_eq!(e.timers_for, Some(Class::Rogue));
+    feed(
+        &mut e,
+        &[
+            "[Tue Dec 01 17:20:05 2026] [130 Bard] Tharn (Wood Elf)",
+            "[Tue Dec 01 17:20:06 2026] You have entered The Plane of Knowledge.",
+        ],
+    );
+    assert_eq!(
+        e.timers_for,
+        Some(Class::Bard),
+        "seconds later, not a minute"
+    );
+}

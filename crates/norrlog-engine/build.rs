@@ -21,7 +21,6 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-changed=Cargo.toml");
-    files.push(root.join("Cargo.toml"));
     files.sort();
     // FNV-1a over each file's path (from the crate) and contents.
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -42,6 +41,9 @@ fn main() {
         eat(&read(f));
         eat(&[0]);
     }
+    eat(b"Cargo.toml\0");
+    eat(without_versions(&read(&root.join("Cargo.toml"))).as_bytes());
+    eat(&[0]);
     // In a checkout, the members take their dependency versions from the
     // workspace manifest (`workspace = true`), so it counts too. A packaged
     // crate has them written into its own Cargo.toml, already counted.
@@ -51,10 +53,47 @@ fn main() {
         let manifest = read(&workspace);
         if String::from_utf8_lossy(&manifest).contains("[workspace") {
             eat(b"workspace\0");
-            eat(&manifest);
+            eat(without_versions(&manifest).as_bytes());
         }
     }
     println!("cargo:rustc-env=NORRLOG_SOURCE_HASH={h:016x}");
+}
+
+/// A manifest without this project's own version numbers: the package's
+/// and those it gives its sibling crates. A release that changes only the
+/// version reads every line as the last did, so it keeps the checkpoints
+/// that build made. Other dependencies' versions stay: they are code.
+fn without_versions(manifest: &[u8]) -> String {
+    let text = String::from_utf8_lossy(manifest);
+    let mut section = String::new();
+    let mut out = String::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            section = t.trim_matches(|c| c == '[' || c == ']').to_string();
+        }
+        let ours = section == "package"
+            || section == "workspace.package"
+            || section
+                .rsplit('.')
+                .next()
+                .is_some_and(|s| s.starts_with("norrlog-"));
+        if ours && t.starts_with("version") && !t.starts_with("version.workspace") {
+            continue;
+        }
+        if t.starts_with("norrlog-") {
+            // `norrlog-api = { path = "..", version = "0.5.0" }`
+            let kept: Vec<&str> = line
+                .split(',')
+                .filter(|part| !part.trim().starts_with("version"))
+                .collect();
+            out.push_str(&kept.join(","));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 fn read(path: &Path) -> Vec<u8> {

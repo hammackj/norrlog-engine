@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **A long log's first read is fast again when no class is stated.** The
+  ability timers asked which class is played on every line, and without a
+  `/who`, class channel or spell set to go on that meant re-scoring all
+  the class evidence each time: a 460 MB Legends log took over ten
+  minutes. The timers now look again when a class is stated or a spell set
+  loaded, and otherwise once a minute of log time; the same log reads in
+  about 20 s. Scoring the evidence no longer copies each reason.
+- **The fingerprint leaves out the project's own version numbers**, so a
+  release that changes nothing else keeps the checkpoints made before it.
+
 ## 0.5.0 (2026-12-14)
 
 - No engine changes. The version moves with Norrlog 0.5.0.

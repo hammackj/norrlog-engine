@@ -303,12 +303,13 @@ const SPELL_SET_WEIGHT: f32 = 25.0;
 const CLASS_CHANNEL_WEIGHT: f32 = 40.0;
 
 /// One class's evidence within a window.
-struct ClassTally {
+struct ClassTally<'a> {
     class: Class,
     score: f32,
     /// Reason to accumulated weight, so novelty can be measured by weight
-    /// rather than by count of distinct reasons.
-    reasons: std::collections::BTreeMap<String, f32>,
+    /// rather than by count of distinct reasons. Borrowed from the evidence:
+    /// a tally is taken often, and copying each reason made it slow.
+    reasons: std::collections::BTreeMap<&'a str, f32>,
 }
 
 /// Accumulates class evidence over time and answers "what are they now?".
@@ -546,6 +547,13 @@ impl ClassDetector {
         self.evidence.len()
     }
 
+    /// How many times the game stated a class or a spell set was loaded:
+    /// the observations that can change the class at once. When this has
+    /// not moved, the answer moves only as evidence slowly accumulates.
+    pub fn declarations(&self) -> usize {
+        self.stated.len() + self.spell_sets.len()
+    }
+
     /// Rank classes using only evidence within `[from, to]`.
     ///
     /// Scoping matters: a character's old spells and skills never leave the
@@ -595,9 +603,9 @@ impl ClassDetector {
     /// Falls back to widening the window when the recent slice is too thin to
     /// support three classes — a quiet stretch of log should not erase a class.
     /// Rank classes in a window, keeping each class's evidence by reason.
-    fn tally(&self, from: i64, to: i64) -> Vec<ClassTally> {
+    fn tally(&self, from: i64, to: i64) -> Vec<ClassTally<'_>> {
         let mut totals = [0.0f32; CLASS_COUNT];
-        let mut reasons: Vec<std::collections::BTreeMap<String, f32>> =
+        let mut reasons: Vec<std::collections::BTreeMap<&str, f32>> =
             vec![Default::default(); CLASS_COUNT];
         for e in self
             .evidence
@@ -606,10 +614,10 @@ impl ClassDetector {
         {
             totals[e.class.index()] += e.weight;
             *reasons[e.class.index()]
-                .entry(e.reason.clone())
+                .entry(e.reason.as_str())
                 .or_insert(0.0) += e.weight;
         }
-        let mut out: Vec<ClassTally> = (0..CLASS_COUNT)
+        let mut out: Vec<ClassTally<'_>> = (0..CLASS_COUNT)
             .filter(|i| totals[*i] > 0.0)
             .map(|i| ClassTally {
                 class: Class::from_index(i).unwrap(),
@@ -654,11 +662,11 @@ impl ClassDetector {
             let novel: f32 = t
                 .reasons
                 .iter()
-                .filter(|(r, _)| !claimed.contains(r.as_str()))
+                .filter(|(r, _)| !claimed.contains(*r))
                 .map(|(_, w)| *w)
                 .sum();
             if picked.is_empty() || novel >= t.score * NOVEL_EVIDENCE_SHARE {
-                claimed.extend(t.reasons.keys().map(|r| r.as_str()));
+                claimed.extend(t.reasons.keys().copied());
                 picked.push(i);
             } else {
                 shadows.push(i);
@@ -686,7 +694,7 @@ impl ClassDetector {
                     class: t.class,
                     score: t.score,
                     share: if sum > 0.0 { t.score / sum } else { 0.0 },
-                    top_reasons: t.reasons.keys().take(8).cloned().collect(),
+                    top_reasons: t.reasons.keys().take(8).map(|r| r.to_string()).collect(),
                 }
             })
             .collect()
@@ -739,7 +747,7 @@ impl ClassDetector {
                             .map(|t| if total > 0.0 { t.score / total } else { 0.0 })
                             .unwrap_or(0.0),
                         top_reasons: t
-                            .map(|t| t.reasons.keys().take(8).cloned().collect())
+                            .map(|t| t.reasons.keys().take(8).map(|r| r.to_string()).collect())
                             .unwrap_or_default(),
                     }
                 })
