@@ -134,7 +134,7 @@ fn settled_totals_match_a_full_walk() {
         ));
         lines.push(format!(
             "[Tue Jul 28 14:{m:02}:01 2026] {} hits YOU for 7 points of damage.",
-            capital(mob)
+            mob.replacen('a', "A", 1)
         ));
         lines.push(format!(
             "[Tue Jul 28 14:{m:02}:02 2026] You have slain {mob}!"
@@ -162,35 +162,6 @@ fn settled_totals_match_a_full_walk() {
     stale.settled_count = 0;
     stale.settled = FightSums::default();
     assert_eq!(snapshot_sums(&stale), want);
-}
-
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map(|f| f.to_uppercase().chain(c).collect())
-        .unwrap_or_default()
-}
-
-#[test]
-fn a_checkpoint_holds_no_tells_and_read_tells_brings_them_back() {
-    let log =
-        "[Mon Nov 16 12:00:00 2026] Orrin tells you, 'meet at the bank, password is hunter2'\n\
-               [Mon Nov 16 12:00:01 2026] You told Orrin, 'on my way'\n\
-               [Mon Nov 16 12:00:02 2026] You slash a gnoll for 120 points of damage.\n";
-    let mut e = engine();
-    e.push_reader(log.as_bytes()).unwrap();
-    e.set_live(true);
-    e.push_line("[Mon Nov 16 12:00:03 2026] Orrin tells you, 'live secret'");
-    assert_eq!(e.tell_report().total_received, 2);
-    let json = serde_json::to_string(&e).unwrap();
-    assert!(!json.contains("hunter2") && !json.contains("live secret"));
-
-    let mut resumed = engine();
-    resumed.adopt(serde_json::from_str(&json).unwrap());
-    assert_eq!(resumed.tell_report().total_received, 0);
-    assert_eq!(resumed.read_tells(log.as_bytes()).unwrap(), 2);
-    let r = resumed.tell_report();
-    assert_eq!((r.total_received, r.total_sent), (1, 1));
 }
 
 #[test]
@@ -257,48 +228,6 @@ fn a_failed_save_says_so_and_keeps_the_last_file() {
     assert!(mem.set_actor_mark("Orrin", None).is_ok());
     assert!(saved.contains("orrin"));
     std::fs::remove_dir_all(&d).unwrap();
-}
-
-/// `read_tells` counts what a full parse counts, two spaces after the
-/// timestamp included, and a read that fails part-way keeps nothing, so
-/// reading the interval again does not double what came before the failure.
-#[test]
-fn read_tells_agrees_with_a_full_parse_and_can_be_retried() {
-    let log = "[Mon Nov 16 12:00:00 2026] Orrin tells you, 'one'\n\
-               [Mon Nov 16 12:00:01 2026]  You told Orrin, 'two spaces'\n\
-               [Mon Nov 16 12:00:02 2026]  Mirela tells you, 'three'\n";
-    let mut full = engine();
-    full.push_reader(log.as_bytes()).unwrap();
-    let f = full.tell_report();
-    assert_eq!((f.total_received, f.total_sent), (2, 1));
-
-    let mut e = engine();
-    assert_eq!(e.read_tells(log.as_bytes()).unwrap(), 3);
-    let r = e.tell_report();
-    assert_eq!((r.total_received, r.total_sent), (2, 1));
-
-    /// The first two lines, then a read failure.
-    struct Broken<'a>(&'a [u8]);
-    impl std::io::Read for Broken<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.0.is_empty() {
-                return Err(std::io::Error::other("disk gone"));
-            }
-            let n = self.0.len().min(buf.len());
-            buf[..n].copy_from_slice(&self.0[..n]);
-            self.0 = &self.0[n..];
-            Ok(n)
-        }
-    }
-    let cut = log.match_indices('\n').nth(1).unwrap().0 + 1;
-    let mut e = engine();
-    assert!(e
-        .read_tells(std::io::BufReader::new(Broken(&log.as_bytes()[..cut])))
-        .is_err());
-    assert_eq!(e.tell_report().total_received, 0, "nothing kept");
-    assert_eq!(e.read_tells(log.as_bytes()).unwrap(), 3);
-    let r = e.tell_report();
-    assert_eq!((r.total_received, r.total_sent), (2, 1));
 }
 
 /// An edit whose save failed was dropped from memory by the next edit of

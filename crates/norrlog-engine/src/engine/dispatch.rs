@@ -4,26 +4,11 @@ use super::*;
 
 impl Engine {
     pub(super) fn push_entry(&mut self, entry: LogEntry) {
-        // The gap the record's collectors are given, taken before the session
-        // logic below moves `last_timestamp` on. `None` on the very first
-        // entry, as a feed reports it: there is nothing for it to be a gap
-        // from.
-        let record_gap = (self.last_timestamp > 0).then(|| entry.timestamp - self.last_timestamp);
+        // The gap since the line before, taken before the session logic
+        // below moves `last_timestamp` on: a logon pauses buff timers for
+        // it. `None` on the very first entry.
+        let line_gap = (self.last_timestamp > 0).then(|| entry.timestamp - self.last_timestamp);
         self.advance_clock(&entry);
-
-        // Grants waiting for an explanation that is not coming.
-        //
-        // A grant is followed by its `Welcome to level N!` in the same second.
-        // Once the clock has moved past that, no level-up is going to claim
-        // them and they are filed as what they are: spells handed over
-        // without a level being gained, which is what a change of invocation
-        // does -- 24 at once, every spell the new classes already qualify for.
-        self.file_overdue_grants(&entry);
-
-        // A `/alt list` dump has no end marker; it simply stops and ordinary
-        // lines resume. Any non-dump line therefore closes the run so its
-        // ranks can be merged.
-        self.close_ability_dump(&entry);
 
         self.roster.observe(&entry.event);
         self.observe_cooldowns(&entry);
@@ -35,17 +20,10 @@ impl Engine {
         // A tick of your own heal over time or dot: still running on them.
         self.note_own_ticks(&entry);
 
-        self.apply_event(&entry, record_gap);
-
-        // The record's collectors, on exactly the terms a feed gives them: the
-        // zone as announced, and the fight as it stood *before* this line is
-        // pushed. Before the push matters — a death is judged against the
-        // encounter that was open when it was written, and pushing first
-        // closes the fight and turns "did you fight this" into no.
-        self.feed_collectors(&entry, record_gap);
+        self.apply_event(&entry, line_gap);
 
         if let Some(done) = self.tracker.push(&entry) {
-            self.close_fight(done, record_gap);
+            self.push_encounter(done);
         }
 
         // Loot picked up after its fight closed. This runs *after* the tracker
@@ -96,31 +74,7 @@ impl Engine {
         // Keep the log/system clock relationship current while following live;
         // see `calibrate_clock` for why once-at-startup is not enough.
         if self.live {
-            self.calibrate_clock(true);
-        }
-    }
-
-    /// File the grants no level-up has claimed in time.
-    fn file_overdue_grants(&mut self, entry: &LogEntry) {
-        if entry.timestamp
-            > self
-                .pending_grants
-                .first()
-                .map_or(i64::MAX, |g| g.0 + GRANT_WINDOW)
-        {
-            self.file_grants(entry.timestamp, 0);
-        }
-    }
-
-    /// Close a `/alt list` dump on any line that is not part of one.
-    fn close_ability_dump(&mut self, entry: &LogEntry) {
-        if !matches!(
-            entry.event,
-            Event::AbilityListEntry { .. }
-                | Event::AbilityListDescription { .. }
-                | Event::AbilityListCost { .. }
-        ) {
-            self.aa.on_other();
+            self.calibrate_clock();
         }
     }
 
@@ -131,8 +85,6 @@ impl Engine {
                 self.resolver.note_cast_by_other(entry.timestamp, spell);
                 self.externals
                     .on_cast(entry.timestamp, &source.display(&self.player), spell);
-                // A creature's announced cast reaches the bestiary through
-                // `combat`.
             }
             Event::Heal {
                 spell: Some(spell), ..
@@ -175,7 +127,7 @@ impl Engine {
     }
 
     /// Route the line to the state its family updates.
-    fn apply_event(&mut self, entry: &LogEntry, record_gap: Option<i64>) {
+    fn apply_event(&mut self, entry: &LogEntry, line_gap: Option<i64>) {
         match &entry.event {
             Event::Activated { .. }
             | Event::CastStart { .. }
@@ -191,32 +143,15 @@ impl Engine {
             Event::SkillUp { .. }
             | Event::LoggedOn
             | Event::SpellSetLoaded { .. }
-            | Event::AbilityListEntry { .. }
-            | Event::AbilityListDescription { .. }
-            | Event::AbilityListCost { .. }
             | Event::AchievementEarned { .. }
             | Event::ChannelRoster { .. }
             | Event::WhoEntry { .. }
             | Event::StanceChanged { .. }
             | Event::LevelUp { .. }
-            | Event::Experience { .. }
-            | Event::AbilityPointsGained { .. }
             | Event::AbilityPointsSpent { .. }
             | Event::Death { .. }
-            | Event::ZoneChange { .. } => self.on_character_line(entry, record_gap),
-            Event::Chat { .. }
-            | Event::ItemGranted { .. }
-            | Event::TaskAssigned { .. }
-            | Event::TaskUpdated { .. }
-            | Event::ReplayTimer { .. }
-            | Event::Tell { .. }
-            | Event::TradeOffer { .. }
-            | Event::TradeComplete { .. }
-            | Event::Faction { .. } => self.on_world_line(entry),
-            Event::CoinLoot { .. }
-            | Event::MerchantSale { .. }
-            | Event::LootLeft { .. }
-            | Event::Loot { .. } => self.on_loot_line(entry),
+            | Event::ZoneChange { .. } => self.on_character_line(entry, line_gap),
+            Event::Loot { .. } => self.on_looted(entry),
             Event::Unknown => self.on_unparsed(entry),
             _ => {}
         }
@@ -240,11 +175,6 @@ impl Engine {
             {
                 self.resolver.note_known_spell(spell);
                 self.observe_class_spell(entry.timestamp, spell);
-                // Memorising a spell you already own says nothing about how
-                // you got it. Only a grant does.
-                if matches!(change, SpellbookChangeKind::Granted) {
-                    self.pending_grants.push((entry.timestamp, spell.clone()));
-                }
             }
             Event::EffectWoreOffTarget { .. } => self.on_wore_off_target(entry),
             Event::Resisted { target, spell } => {
@@ -278,8 +208,6 @@ impl Engine {
                     self.tracker.set_charmed(entry.timestamp, target, true);
                 }
             }
-            // What it says about the creature reaches the bestiary through
-            // `combat`, which keeps people out of it.
             Event::Damage {
                 source,
                 amount,
@@ -321,17 +249,15 @@ impl Engine {
         }
     }
 
-    /// Your sessions, class, abilities, experience, deaths and zone.
-    fn on_character_line(&mut self, entry: &LogEntry, record_gap: Option<i64>) {
+    /// Your sessions, class, levels, deaths and zone.
+    fn on_character_line(&mut self, entry: &LogEntry, line_gap: Option<i64>) {
         match &entry.event {
-            // Tradeskill lines go to `trades`, with the record's collectors.
             Event::SkillUp { skill, .. } => self.classes.observe_skill(entry.timestamp, skill),
             Event::LoggedOn => {
                 self.begin_session(entry.timestamp);
                 self.seen_logon = true;
-                self.npcs.clear_offers();
                 // Buff timers stood still while you were logged out.
-                if let Some(gap) = record_gap {
+                if let Some(gap) = line_gap {
                     self.resolver.pause(gap);
                 }
             }
@@ -341,30 +267,12 @@ impl Engine {
                 // side of one is two different characters' damage.
                 self.tracker.note_mark(entry.timestamp, "invocation", name);
             }
-            Event::AbilityListEntry { id, ability } => {
-                self.aa.on_entry(*id, ability);
-                self.aa_pending_desc.clear();
-                self.aa_description_open = false;
-            }
-            Event::AbilityListDescription { text } => {
-                self.aa_pending_desc = text.clone();
-                self.aa_description_open = true;
-            }
-            Event::AbilityListCost { cost } => {
-                self.aa_description_open = false;
-                let desc = std::mem::take(&mut self.aa_pending_desc);
-                // Trailing blank lines are the client's spacing, not the
-                // description.
-                self.aa.on_cost(*cost, desc.trim_end());
-            }
             Event::AchievementEarned { name } => {
                 // "Druid's Combat Proficiency, Level 50" is the only line that
                 // states a named class's level, and the only way to learn the
                 // level of a class that capped before this log began.
                 self.class_levels.on_achievement(entry.timestamp, name);
             }
-            // "Targeted (Player): Dorrak", like a `/who` row, proves a person;
-            // `combat` keeps that set.
             Event::ChannelRoster { channels } => {
                 // EverQuest joins you to your class's channel; Legends
                 // characters swap classes, so there a channel may name one
@@ -381,33 +289,7 @@ impl Engine {
                 self.tracker.note_mark(entry.timestamp, "stance", stance);
             }
             Event::LevelUp { .. } => self.on_ding(entry),
-            // A gain that is not a number (only a hand-built event can carry
-            // one) would mark a kill paid and carry infinity over a level-up.
-            Event::Experience { percent, .. } if !norrlog_core::experience::is_gain(*percent) => {}
-            Event::Experience { percent, bonus } => {
-                self.xp_unclaimed = Some(entry.timestamp);
-                self.exp.on_experience(entry.timestamp, *percent, *bonus);
-                // The gain that caused a level-up comes a line after it, in
-                // the same second. Only the bar reading knows how much of it
-                // the old level still needed; the rest is the new level's.
-                if let Some((at, before)) = self.xp_ding.take() {
-                    if (0..=1).contains(&(entry.timestamp - at)) {
-                        let level = self.exp.current_record().level.unwrap_or(0);
-                        self.carry_xp_bar(level, (before + percent - 100.).max(0.));
-                    }
-                }
-            }
-            Event::AbilityPointsGained { points, unspent } => {
-                self.exp
-                    .on_ability_points(entry.timestamp, *points, *unspent)
-            }
-            Event::AbilityPointsSpent {
-                ability,
-                rank,
-                cost,
-            } => {
-                self.exp
-                    .on_ability_spent(entry.timestamp, ability, *rank, *cost);
+            Event::AbilityPointsSpent { ability, .. } => {
                 self.on_reincarnation(entry.timestamp, ability);
             }
             Event::Death { .. } => self.on_death(entry),
@@ -416,130 +298,10 @@ impl Engine {
         }
     }
 
-    /// Chat, tells, tasks, trades with NPCs and faction.
-    fn on_world_line(&mut self, entry: &LogEntry) {
-        match &entry.event {
-            Event::Chat { .. } => self.on_chat_line(entry),
-            Event::ItemGranted { item } => self.lockouts.on_item_granted(entry.timestamp, item),
-            Event::TaskAssigned { task } => {
-                self.lockouts.on_task_assigned(entry.timestamp, task);
-            }
-            Event::TaskUpdated { task } => {
-                self.lockouts.on_task_updated(entry.timestamp, task);
-            }
-            Event::ReplayTimer {
-                task,
-                remaining,
-                set,
-            } => {
-                self.replays
-                    .on_timer(entry.timestamp, task, *remaining, *set);
-            }
-            Event::Tell { .. } => self.on_tell(entry),
-            Event::TradeOffer {
-                item,
-                quantity,
-                npc,
-            } => {
-                self.npcs.on_offer(npc, item, *quantity);
-            }
-            Event::TradeComplete { npc } => {
-                self.npcs.on_trade_complete(entry.timestamp, npc);
-            }
-            Event::Faction {
-                faction,
-                adjustment: Some(adj),
-            } => self.npcs.on_faction(entry.timestamp, faction, *adj),
-            _ => {}
-        }
-    }
-
-    /// Loot, coin and what was left on a corpse.
-    fn on_loot_line(&mut self, entry: &LogEntry) {
-        match &entry.event {
-            Event::CoinLoot { coin } => self.coin_from_corpses += coin.as_copper(),
-            // Selling to a vendor is income just like an auto-sale.
-            Event::MerchantSale { coin, .. } => self.coin_from_sales += coin.as_copper(),
-            // An item you saw and did not take. It says as much about the
-            // creature as one you did, and nothing at all about your
-            // inventory: `combat` files it in the drop tables, and the loot
-            // list keeps it here.
-            Event::LootLeft {
-                item,
-                source: Some(norrlog_core::event::Actor::Named(npc)),
-                ..
-            } => {
-                if !self.is_a_player(npc) {
-                    self.all_left.push(LeftRecord {
-                        timestamp: entry.timestamp,
-                        item: item.clone(),
-                        source: Some(npc.clone()),
-                    });
-                }
-            }
-            Event::Loot { .. } => self.on_looted(entry),
-            _ => {}
-        }
-    }
-
-    /// The record's collectors, given the line and the fight before it.
-    fn feed_collectors(&mut self, entry: &LogEntry, record_gap: Option<i64>) {
-        let game = self.combat.drop_tracker().game();
-        let Engine {
-            record,
-            trades,
-            combat,
-            tracker,
-            player,
-            feed_zone,
-            paid_death,
-            ..
-        } = self;
-        let cx = Context {
-            player,
-            game,
-            zone: feed_zone.as_deref(),
-            gap: record_gap,
-            encounter: tracker.current(),
-            paid: std::mem::take(paid_death),
-        };
-        record.on_entry(entry, &cx);
-        trades.on_entry(entry, &cx);
-        combat.on_entry(entry, &cx);
-    }
-
-    /// Tell the record a fight has closed, then file it.
-    fn close_fight(&mut self, done: Encounter, record_gap: Option<i64>) {
-        // A fresh context, for the same reason the feed builds one: the
-        // borrow in `feed_collectors` held the encounter that has just
-        // closed, and what an observer wants here is the state the next line
-        // is read against.
-        {
-            let game = self.combat.drop_tracker().game();
-            let Engine {
-                record,
-                tracker,
-                player,
-                feed_zone,
-                ..
-            } = self;
-            let cx = Context {
-                player,
-                game,
-                zone: feed_zone.as_deref(),
-                gap: record_gap,
-                encounter: tracker.current(),
-                paid: false,
-            };
-            record.on_encounter_end(&done, &cx);
-        }
-        self.push_encounter(done);
-    }
-
     /// Attach loot picked up just after its fight closed.
     fn attach_late_loot(&mut self, entry: &LogEntry) {
         if matches!(entry.event, Event::Loot { .. }) && self.tracker.current().is_none() {
-            if let Some(rec) = self.all_loot.last().cloned() {
+            if let Some(rec) = self.last_loot.clone() {
                 if let Some(last) = self.encounters.last_mut() {
                     let within_grace =
                         rec.timestamp - last.end <= norrlog_core::encounter::LOOT_GRACE_SECONDS;
@@ -617,41 +379,6 @@ impl Engine {
         }
     }
 
-    /// File every grant still waiting, against the level that explains them.
-    ///
-    /// `level` is 0 when nothing does. That is not a missing value to be
-    /// filled in later: a spell granted on a change of invocation was granted
-    /// because the character already met its requirement, so the level it
-    /// arrived at says nothing about the level it is given at. Recording a 0
-    /// keeps the two cases apart; guessing would merge them.
-    pub(super) fn file_grants(&mut self, _now: i64, level: u32) {
-        for (at, spell) in std::mem::take(&mut self.pending_grants) {
-            let build = self.build_label(at);
-            self.grants.push(crate::stored::StoredGrant {
-                spell,
-                level,
-                at,
-                build,
-            });
-        }
-    }
-
-    /// Every grant read so far, with the still-unexplained ones filed as
-    /// having no level. Called at a flush, where waiting longer is not an
-    /// option: the log may simply end here.
-    pub fn grants_to_persist(&self) -> Vec<crate::stored::StoredGrant> {
-        let mut out = self.grants.clone();
-        for (at, spell) in &self.pending_grants {
-            out.push(crate::stored::StoredGrant {
-                spell: spell.clone(),
-                level: 0,
-                at: *at,
-                build: self.build_label(*at),
-            });
-        }
-        out
-    }
-
     /// In a one-class game, a different class stated is a switch: the buffs
     /// gathered so far belong to the other class, and the client drops them
     /// without a fade line. Five-day combat stances from a Warrior session
@@ -662,9 +389,6 @@ impl Engine {
         };
         if self.buff_class.is_some_and(|was| was != now) {
             self.resolver.clear_buffs();
-            // A persona has its own level; the last one's progress is not
-            // this one's.
-            self.exp.on_class_switch(at);
         }
         self.buff_class = Some(now);
     }

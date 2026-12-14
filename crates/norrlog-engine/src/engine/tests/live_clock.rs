@@ -59,35 +59,8 @@ fn without_a_logon_a_long_gap_still_starts_a_session() {
     assert_eq!(e.session_start(), opened + 7200, "the gap starts a session");
 }
 
-/// A quick relog is a boundary for everything at once: the start, the
-/// count, and the session's motes. A first line that is itself a logon
-/// starts one session, not two.
-#[test]
-fn a_relog_moves_start_count_and_motes_together() {
-    let mut e = engine();
-    feed(
-        &mut e,
-        &[
-            "[Tue Jul 28 14:00:00 2026] Welcome to EverQuest Legends!",
-            "[Tue Jul 28 14:00:10 2026] --You have looted a Minor Mote of Potential from a rat's corpse.--",
-        ],
-    );
-    assert_eq!(e.sessions(), 1);
-    assert_eq!(e.snapshot(0).session_motes_total, 1);
-    feed(
-        &mut e,
-        &["[Tue Jul 28 14:02:00 2026] Welcome to EverQuest Legends!"],
-    );
-    assert_eq!(e.sessions(), 2);
-    assert_eq!(
-        e.snapshot(0).session_motes_total,
-        0,
-        "a new session's tally"
-    );
-}
-
 /// After a logon, two idle hours change nothing: not the start, not the
-/// count, not the motes. Only time played leaves them out.
+/// count. Only time played leaves them out.
 #[test]
 fn idling_after_a_logon_keeps_the_session_whole() {
     let mut e = engine();
@@ -95,43 +68,12 @@ fn idling_after_a_logon_keeps_the_session_whole() {
         &mut e,
         &[
             "[Tue Jul 28 14:00:00 2026] Welcome to EverQuest Legends!",
-            "[Tue Jul 28 14:00:10 2026] --You have looted a Minor Mote of Potential from a rat's corpse.--",
+            "[Tue Jul 28 14:00:10 2026] You slash a rat for 10 points of damage.",
             "[Tue Jul 28 16:00:00 2026] You slash a rat for 10 points of damage.",
         ],
     );
     assert_eq!(e.sessions(), 1);
-    assert_eq!(e.snapshot(0).session_motes_total, 1);
     assert_eq!(e.played_seconds(), 10);
-}
-
-/// Corpse coin counts in the session whether a fight was open, had
-/// closed, or was never tracked; coin from before the session does not.
-#[test]
-fn session_coin_counts_every_corpse_coin_line_in_the_session() {
-    let mut e = engine();
-    feed(
-        &mut e,
-        &[
-            "[Tue Jul 28 13:00:00 2026] Welcome to EverQuest Legends!",
-            "[Tue Jul 28 13:00:05 2026] You receive 9 platinum from the corpse.",
-            "[Tue Jul 28 14:00:00 2026] Welcome to EverQuest Legends!",
-            // No fight at all.
-            "[Tue Jul 28 14:00:05 2026] You receive 7 copper as your split.",
-            // While one is open.
-            "[Tue Jul 28 14:01:00 2026] You slash a rat for 10 points of damage.",
-            "[Tue Jul 28 14:01:01 2026] You receive 2 silver from the corpse.",
-        ],
-    );
-    assert_eq!(e.session_coin(), 27);
-    // And after it has closed.
-    feed(
-        &mut e,
-        &[
-            "[Tue Jul 28 14:01:02 2026] You have slain a rat!",
-            "[Tue Jul 28 14:01:20 2026] You receive 1 gold from the corpse.",
-        ],
-    );
-    assert_eq!(e.session_coin(), 127);
 }
 
 /// Once a logon has been seen, a quiet stretch must not invent a boundary
@@ -230,29 +172,14 @@ fn only_live_lines_become_events() {
         "the backlog is history, not news"
     );
 
-    for l in [
-        "[Tue Jul 28 12:01:00 2026] You have entered East Commonlands.",
-        "[Tue Jul 28 12:01:05 2026] --You have looted a Rusty Dagger from a rat's corpse.--",
-        "[Tue Jul 28 12:01:06 2026] Taking a screenshot...",
-    ] {
-        e.push_line(l);
-    }
+    e.push_line("[Tue Jul 28 12:01:00 2026] You have entered East Commonlands.");
     let got = e.take_events();
     use norrlog_api::Event;
     assert!(
         matches!(&got[0], Event::ZoneChanged { zone: Some(z), .. } if z == "East Commonlands"),
         "{got:?}"
     );
-    match &got[1] {
-        Event::Pickup(p) => {
-            assert_eq!(p.item, "Rusty Dagger");
-            assert!(p.held);
-            assert_eq!(p.zone.as_deref(), Some("East Commonlands"));
-        }
-        other => panic!("expected a pickup, got {other:?}"),
-    }
-    assert!(matches!(got[2], Event::ScreenshotTaken { .. }), "{got:?}");
-    assert_eq!(got.len(), 3);
+    assert_eq!(got.len(), 1);
     assert!(e.take_events().is_empty(), "taken once");
 }
 
@@ -332,78 +259,6 @@ fn clock_recalibrates_as_new_lines_arrive() {
         "now should track the newest line closely, drifted {}s",
         now - e.last_timestamp
     );
-}
-
-/// `at` as the client stamps a line: "[Tue Jul 28 14:00:00 2026]".
-fn log_stamp(at: i64) -> String {
-    let days = at.div_euclid(86_400);
-    let secs = at.rem_euclid(86_400);
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    let wd = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days.rem_euclid(7) as usize];
-    let mon = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ][(m - 1) as usize];
-    format!(
-        "[{wd} {mon} {d:02} {:02}:{:02}:{:02} {y}]",
-        secs / 3600,
-        secs / 60 % 60,
-        secs % 60
-    )
-}
-
-/// The time zone for resets comes from a line that arrives live, or from
-/// the caller; never from the backlog. Going live on a log last written
-/// twenty days ago used to install twenty days as the player's zone.
-#[test]
-fn the_time_zone_is_not_taken_from_an_idle_backlog() {
-    const EASTERN: i64 = -5 * 3600;
-    let now = system_now();
-    let line = |at: i64| format!("{} You slash a rat for 10 points of damage.", log_stamp(at));
-
-    let mut e = engine();
-    e.push_line(&line(now + EASTERN - 20 * 86_400));
-    e.set_live(true);
-    assert!(e.clock_offset().is_some(), "the clock is still anchored");
-    assert_eq!(e.utc_offset(), None, "a stale line is no time zone");
-
-    // A line written now, by a player on Eastern time.
-    e.push_line(&line(now + EASTERN));
-    assert_eq!(e.utc_offset(), Some(EASTERN));
-
-    // A live line that cannot be a time zone (a catch-up read of an old
-    // line) leaves the measured zone alone.
-    e.push_line(&line(now + EASTERN - 3 * 86_400));
-    assert_eq!(e.utc_offset(), Some(EASTERN));
-    e.push_line(&line(now + EASTERN + 7 * 60));
-    assert_eq!(
-        e.utc_offset(),
-        Some(EASTERN),
-        "7 minutes off a quarter hour"
-    );
-
-    // The caller's word wins, survives a checkpoint being adopted, and
-    // must be a time zone.
-    e.set_utc_offset(Some(3600)).unwrap();
-    assert_eq!(e.utc_offset(), Some(3600));
-    assert_eq!(
-        e.set_utc_offset(Some(20 * 86_400)),
-        Err(ImplausibleUtcOffset(20 * 86_400))
-    );
-    assert_eq!(e.utc_offset(), Some(3600));
-    let saved = round_trip(&e);
-    e.adopt(saved);
-    assert_eq!(e.utc_offset(), Some(3600));
-    e.set_utc_offset(None).unwrap();
-    assert_eq!(e.utc_offset(), Some(EASTERN), "back to the measured zone");
 }
 
 #[test]

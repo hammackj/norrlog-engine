@@ -1,6 +1,6 @@
 [package]
 name = "norrlog-engine"
-description = "Reads an EverQuest log into fights, experience, loot, buffs and the rest: the engine behind Norrlog"
+description = "Reads an EverQuest log into fights, meters, buffs and class timers: the engine behind Norrlog"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

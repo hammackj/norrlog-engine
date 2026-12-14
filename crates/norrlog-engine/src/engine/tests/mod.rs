@@ -1,11 +1,9 @@
 //! Engine tests, one module for each part of what the engine reports.
 
 use super::*;
-use norrlog_core::bestiary::CreatureKind;
 
 mod combat_reports;
 mod live_clock;
-mod loot;
 mod persistence;
 mod progress;
 mod reports;

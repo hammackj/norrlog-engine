@@ -366,7 +366,6 @@ mod tests {
             landed_on_you: None,
             landed_on_other: None,
             fades: None,
-            restricted_to: None,
             class_levels: [CLASS_CANNOT_CAST; CLASS_COUNT],
             good_effect: 1,
             category_id: 1,

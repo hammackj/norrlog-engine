@@ -1,5 +1,5 @@
-//! The types the engine reports in: fight summaries, meters, experience,
-//! loot and the rest. They serialise to the JSON the Norrlog daemon serves,
+//! The types the engine reports in: fight summaries, meters, class panels,
+//! alerts and the rest. They serialise to the JSON the Norrlog daemon serves,
 //! so they are also the daemon's wire types, shared by the daemon and every
 //! client.
 //!
@@ -67,9 +67,6 @@ pub struct Hello {
     pub server: String,
     /// The game install, when known.
     pub game_dir: Option<String>,
-    /// The client's Screenshots folder, when known — so the collector finds
-    /// the pictures without configuration of its own.
-    pub screenshots_dir: Option<String>,
     /// Clients holding a socket open right now (`/ws` or `/api/events`).
     pub clients: usize,
     /// Seconds the daemon waits, once the last client has gone and nothing
@@ -88,12 +85,6 @@ pub struct Hello {
     /// `None` before the log has said, and from daemons older than the field.
     #[serde(default)]
     pub zone: Option<String>,
-    /// The game-specific parts this game has (`lockouts`, `motes`, ...),
-    /// from [`norrlog_core::profile`]; an app hides the rest. `None` from a
-    /// daemon older than the field, which an app reads as all of them, as
-    /// every log was read as Legends then.
-    #[serde(default)]
-    pub features: Option<Vec<String>>,
     /// How far the initial parse of the log has got, while it runs; `None`
     /// once the daemon is following live, and from daemons older than the
     /// field. A daemon on its first parse answers only this: everything else
@@ -131,41 +122,17 @@ impl std::fmt::Display for ParseProgress {
     }
 }
 
-impl Hello {
-    /// Whether this game has `feature`. All of them, when the daemon is too
-    /// old to say.
-    pub fn has(&self, feature: &str) -> bool {
-        self.features
-            .as_ref()
-            .is_none_or(|f| f.iter().any(|x| x == feature))
-    }
-}
-
 /// One thing that happened, pushed on `/api/events` as it happens.
 ///
 /// Only live lines produce events. The initial parse replays the whole log,
-/// and announcing three months of loot to a client that has just connected
-/// would be noise, not news.
+/// and announcing three months of zone changes to a client that has just
+/// connected would be noise, not news.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    /// "Taking a screenshot..." appeared in the log.
-    ScreenshotTaken {
-        /// The line's timestamp, in the log's clock.
-        log_ts: i64,
-        /// The same moment in this machine's clock — what the file's
-        /// modification time will say. Converted with the offset in force
-        /// when the line was seen, because the offset is remeasured on every
-        /// live line.
-        local_ts: i64,
-    },
-    /// You picked something up.
-    Pickup(Pickup),
     /// A zone-in line. The parsed place name, `None` when the client's text
     /// did not parse to one.
     ZoneChanged { zone: Option<String>, raw: String },
-    /// An inventory dump was folded in, so `/api/bags` has changed.
-    BagsChanged,
     /// This stream fell behind and `count` events were dropped before it
     /// could be sent them. Whatever a client keeps from events may be
     /// missing some: read it again from the API.
@@ -173,60 +140,6 @@ pub enum Event {
         /// How many events were dropped.
         count: u64,
     },
-}
-
-/// A pickup, as `/api/pickups` lists them and [`Event::Pickup`] announces them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Pickup {
-    /// The name as the client wrote it.
-    pub item: String,
-    /// When it was last picked up, in the log's clock.
-    pub at: i64,
-    /// How many arrived (for `/api/pickups`, inside the window asked for).
-    pub count: u64,
-    /// The corpse it came off, when the log named one.
-    pub source: Option<String>,
-    /// Whether it is still in your bags, as far as the log can tell: an item
-    /// sold on pickup is gone, though its link can still be opened.
-    pub held: bool,
-    /// Where you were standing, parsed; `None` makes no claim.
-    pub zone: Option<String>,
-}
-
-/// `GET /api/pickups?since=<log ts>`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Pickups {
-    pub since: i64,
-    pub pickups: Vec<Pickup>,
-}
-
-/// `GET /api/bags`: what the followed character's inventory dumps hold.
-///
-/// Read from the dump files themselves rather than the item-id record, which
-/// remembers every id ever seen and so lists things long since sold. Each
-/// file's age goes with it: a dump is evidence about the moment it was taken.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Bags {
-    pub character: String,
-    pub server: String,
-    pub sources: Vec<BagSource>,
-    pub items: Vec<BagItem>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BagSource {
-    pub file: String,
-    pub age_seconds: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BagItem {
-    /// The ungraded name, as the client wrote it.
-    pub name: String,
-    /// The key names are matched on: see `norrlog_core::drops::match_key`.
-    pub key: String,
-    /// Which grades are held: `0` for the plain item, `n` for `+n`.
-    pub grades: Vec<u32>,
 }
 
 /// A panel another app asks the overlay to draw: `PUT /api/panels/{id}`.
@@ -340,58 +253,16 @@ pub struct ApiError {
 mod tests {
     use super::*;
 
-    /// A coin or bestiary report says when it covers only a load window
-    /// (hammackj/norrlog#63), and one from a daemon that predates the flag
-    /// reads as complete.
-    #[test]
-    fn a_partial_report_says_so_and_an_old_one_reads_complete() {
-        let coin = CoinReport {
-            partial: true,
-            ..Default::default()
-        };
-        let v = serde_json::to_value(&coin).unwrap();
-        assert_eq!(v["partial"], true);
-        let mut old = v.clone();
-        old.as_object_mut().unwrap().remove("partial");
-        let back: CoinReport = serde_json::from_value(old).unwrap();
-        assert!(!back.partial);
-        assert_eq!(serde_json::from_value::<CoinReport>(v).unwrap(), coin);
-
-        let beasts = BestiaryReport {
-            partial: true,
-            ..Default::default()
-        };
-        let v = serde_json::to_value(&beasts).unwrap();
-        assert_eq!(v["partial"], true);
-        let old = serde_json::json!({ "game": "everquest", "npcs": [] });
-        let back: BestiaryReport = serde_json::from_value(old).unwrap();
-        assert!(!back.partial);
-    }
-
     /// The tag is part of the contract: a client in another language reads
-    /// `"type": "screenshot_taken"`, and a rename here would break it silently.
+    /// `"type": "zone_changed"`, and a rename here would break it silently.
     #[test]
     fn events_are_tagged_in_snake_case() {
-        let e = Event::ScreenshotTaken {
-            log_ts: 10,
-            local_ts: 12,
+        let e = Event::ZoneChanged {
+            zone: Some("East Commonlands".into()),
+            raw: "East Commonlands".into(),
         };
         let v = serde_json::to_value(&e).unwrap();
-        assert_eq!(v["type"], "screenshot_taken");
-        assert_eq!(v["local_ts"], 12);
-        let p = Event::Pickup(Pickup {
-            item: "Bone Chips".into(),
-            at: 1,
-            count: 1,
-            source: None,
-            held: true,
-            zone: None,
-        });
-        assert_eq!(serde_json::to_value(&p).unwrap()["type"], "pickup");
-        assert_eq!(
-            serde_json::to_value(Event::BagsChanged).unwrap()["type"],
-            "bags_changed"
-        );
+        assert_eq!(v["type"], "zone_changed");
         assert_eq!(
             serde_json::to_value(Event::Missed { count: 3 }).unwrap(),
             serde_json::json!({"type": "missed", "count": 3})
@@ -405,7 +276,7 @@ mod tests {
             None
         );
         assert_eq!(serde_json::from_str::<Hello>(old).unwrap().zone, None);
-        for e in [e, p, Event::BagsChanged] {
+        for e in [e, Event::Missed { count: 3 }] {
             let back: Event = serde_json::from_value(serde_json::to_value(&e).unwrap()).unwrap();
             assert_eq!(back, e);
         }
@@ -434,10 +305,6 @@ pub struct DaemonLogLine {
 }
 
 // ---- Dashboard --------------------------------------------------------------
-
-/// `GET /api/lockouts`: the weekly and daily grid, and the void currency.
-pub use norrlog_core::lockout::{LockoutCell, LockoutReport, VoidCurrency, VoidGrant, VoidTask};
-pub use norrlog_core::replay::{ReplayReport, ReplayTimer};
 
 /// `GET /api/session?scope=session|zone`: every fight since the session
 /// began (or in this zone), merged into one.
@@ -519,31 +386,6 @@ pub struct LogStatusRow {
     pub parsed: u64,
     pub behind: u64,
     pub last_seen: i64,
-}
-
-/// `GET /api/history`, as far as Settings reads it: which loadouts the kills
-/// on file were made with. The kills carry more than this; it is ignored.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct HistoryBrief {
-    pub available: bool,
-    pub reason: Option<String>,
-    pub kills: Vec<KillBuild>,
-    pub counts: HistoryCounts,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct KillBuild {
-    pub build: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct HistoryCounts {
-    pub kills: u64,
-    pub encounters: u64,
-    pub levels: u64,
 }
 
 // ---- Encounters -----------------------------------------------------------
@@ -691,285 +533,11 @@ pub struct Totals {
     /// minutes, so a night with the game closed is not counted.
     #[serde(default)]
     pub played_seconds: i64,
-    /// Coin taken directly from corpses.
-    pub coin_copper: u64,
-    /// Coin from items auto-sold on pickup — a large share of real income.
-    pub coin_from_sales_copper: u64,
-    /// Corpse coin plus sales.
-    pub coin_total_copper: u64,
 }
 
-// Experience: `GET /api/experience`, `GET /api/class-levels` and `GET /api/aa`.
-// The report is moved here from the daemon's engine; its parts, and the
-// other two replies, are core's own types.
+// Class levels: `GET /api/class-levels`, core's own types.
 
-pub use norrlog_core::aa::{AaAbility, AaRank, AaReport};
 pub use norrlog_core::classlevel::{ClassLevel, ClassLevelReport, LevelSource};
-pub use norrlog_core::experience::{AaPurchase, ExpSource, LevelRecord, ZoneShare};
-
-/// Level-progression analysis.
-///
-/// All experience figures are "percent of a level", because that is the only
-/// unit the client reports. It is comparable across levels as *progress*, but
-/// deliberately not as raw experience: 1% at level 50 is far more than 1% at
-/// level 10.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExperienceReport {
-    /// The level now; `None` until the log has said.
-    pub current_level: Option<u32>,
-    /// Progress through the level: from the player's bar reading when they
-    /// set one for this level, otherwise as the log counts it.
-    pub current_percent: f64,
-    /// As the log counts it, whatever the bar reading.
-    #[serde(default)]
-    pub counted_percent: f64,
-    /// Whether `current_percent` starts from a bar reading.
-    #[serde(default)]
-    pub calibrated: bool,
-    /// Kills that paid experience at the current level.
-    pub current_kills: u32,
-    /// Seconds of play at the current level.
-    pub current_seconds: i64,
-    /// Percent of a level per hour over the last 30 minutes; 0 with
-    /// fewer than two awards in that time.
-    pub rate_per_hour: f64,
-    /// At `rate_per_hour`; `None` when the rate is 0.
-    pub seconds_to_next_level: Option<i64>,
-    /// Over the completed levels; `None` before one completes.
-    pub average_seconds_per_level: Option<i64>,
-    /// Over the completed levels; `None` before one completes.
-    pub average_kills_per_level: Option<f64>,
-    /// Each completed level, with the build that earned it.
-    pub levels: Vec<LevelRecord>,
-    /// Where experience came fastest, among zones played at least ten
-    /// minutes.
-    pub best_zones: Vec<ExpSource>,
-    /// What paid the most experience per kill, among creatures killed
-    /// at least five times.
-    pub best_mobs: Vec<ExpSource>,
-    /// Alternate advancement ("ability points" in this client).
-    pub aa_earned: u32,
-    /// Alternate-advancement points not yet spent, as last stated.
-    pub aa_unspent: u32,
-    /// Points spent on purchases visible in the log. A floor on the
-    /// character's lifetime spend: ranks bought before logging began cannot
-    /// be seen, so this reads low by exactly that amount.
-    pub aa_spent: u32,
-    /// Ranks the character demonstrably holds but was never seen buying.
-    pub aa_unlogged: Vec<AaPurchase>,
-    /// The most those ranks can have cost, which bounds the gap above.
-    pub aa_unlogged_cost_max: u32,
-    /// Recent rate, over `aa_window_seconds`.
-    pub aa_per_hour: f64,
-    /// The window the AA rates are measured over: two hours.
-    pub aa_window_seconds: i64,
-    /// Rate across the whole period in which points were earned.
-    pub aa_lifetime_per_hour: f64,
-    /// Where AA experience came fastest, among zones played at least ten
-    /// minutes.
-    pub aa_zones: Vec<ExpSource>,
-    /// Abilities bought, by points spent, most first.
-    pub aa_purchases: Vec<AaPurchase>,
-    /// Experience potions. These are charge-based rather than timed: each
-    /// grants five doubled awards, and charges stack.
-    pub aa_potions_used: u32,
-    /// Doubled awards still to come from potions drunk.
-    pub aa_potion_charges: u32,
-    /// Whether a potion is probably doubling awards now.
-    pub aa_potion_active: bool,
-    /// AA awards that were doubled.
-    pub aa_gains_doubled: u32,
-    /// AA awards that were not.
-    pub aa_gains_normal: u32,
-    /// Share of awards that were doubled, 0.0–1.0.
-    pub aa_doubled_share: f64,
-    /// Average points per award: 1.0 with no potion, 2.0 with full coverage.
-    pub aa_effective_multiplier: f64,
-    /// Doubled awards from a potion that predated the log.
-    pub aa_doubled_unaccounted: u32,
-}
-
-// Loot: `GET /api/loot[?session=1]` and `GET /api/loot/item?item=…`. Moved
-// here from the daemon's engine, which writes them.
-
-/// `GET /api/loot`, every item or (`?session=1`) this session's.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct LootList {
-    pub total: usize,
-    pub items: Vec<LootTally>,
-    /// When the current session began, in the log's clock; 0 before one has.
-    /// Always reported, so a client can label the session from either list.
-    pub session_start: i64,
-    pub session_coin_copper: u64,
-}
-
-/// Coin of each kind, in copper. `income` is everything but `spent`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CoinSplit {
-    /// Off corpses, a group's split included.
-    pub corpse: u64,
-    /// Items sold as they were looted.
-    pub autosold: u64,
-    /// Items sold to a merchant.
-    pub merchant: u64,
-    /// Paid to merchants.
-    pub spent: u64,
-    pub income: u64,
-}
-
-/// One day's coin, for the history.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CoinDay {
-    /// The date, `YYYY-MM-DD`, in the log's (the player's) clock.
-    pub date: String,
-    pub income: u64,
-    pub spent: u64,
-}
-
-/// Coin made in one zone, all time.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CoinZone {
-    pub zone: String,
-    pub income: u64,
-}
-
-/// `GET /api/coin`: this session's coin and rate, and the running total
-/// kept in the history.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct CoinReport {
-    /// When the session began and the log's clock now; 0 before a session.
-    pub session_start: i64,
-    pub now: i64,
-    pub session: CoinSplit,
-    /// Income per hour over the session, once it is five minutes old.
-    pub per_hour: Option<u64>,
-    /// Income in the last hour of the log's clock.
-    pub last_hour: u64,
-    /// Every log this character has on file, the one being read included.
-    pub all_time: CoinSplit,
-    /// The first coin on file, in the log's clock.
-    pub since: Option<i64>,
-    /// The last fourteen days with any coin, newest first.
-    pub days: Vec<CoinDay>,
-    /// The zones that paid best, most first.
-    pub zones: Vec<CoinZone>,
-    /// True when [`Self::all_time`] (and [`Self::since`]) cover only the
-    /// window the log was loaded from, not the whole log: the daemon
-    /// followed it from a window and has no stored history for it yet, so
-    /// the figure is lower than the real total until catch-up has read the
-    /// log in full. False from daemons that predate the flag.
-    #[serde(default)]
-    pub partial: bool,
-}
-
-/// Everything the log can say about one item.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LootDetail {
-    pub item: String,
-    /// Items received. A stack of five counts as five.
-    pub total: u64,
-    /// Times it dropped and you took it. A stack of five counts as one.
-    pub drops: u64,
-    /// Times it dropped and you left it on the corpse. `drops + left` is how
-    /// often it was seen at all. In live EverQuest, with no auto-sell, it is
-    /// usually the larger of the two. 0 from older daemons.
-    #[serde(default)]
-    pub left: u64,
-    pub first_seen: i64,
-    pub last_seen: i64,
-    /// Who dropped it, most drops first.
-    pub sources: Vec<LootSource>,
-    /// Where it was seen dropping: (zone, sightings, taken and left).
-    pub zones: Vec<(String, u64)>,
-    pub kept: u64,
-    pub sold: u64,
-    pub stored: u64,
-    pub transmuted: u64,
-    /// Sale proceeds across every time it was auto-sold.
-    pub sold_total_copper: u64,
-    pub sales: u64,
-    pub best_sale_copper: u64,
-    /// What a merchant charged you for one, if you ever bought it. Lets a drop
-    /// be valued at replacement cost rather than only at what a vendor pays.
-    pub buy_price_copper: Option<u64>,
-    /// Stack sizes it arrived in: (size, times). Anything other than a single
-    /// `(1, n)` means the item stacks, which is worth seeing.
-    pub stacks: Vec<(u64, u64)>,
-}
-
-/// One creature's record of dropping an item.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LootSource {
-    pub mob: String,
-    /// Times this creature dropped it and you took it.
-    pub drops: u64,
-    /// Times it dropped and you left it on the corpse. Still the creature
-    /// dropping it, which is what a rate is about. 0 from older daemons.
-    #[serde(default)]
-    pub left: u64,
-    /// Items received from it in total.
-    pub quantity: u64,
-    /// Times this creature died in a fight of yours — the denominator.
-    pub kills: u64,
-    /// `(drops + left) / kills`: sightings per kill. Both go on top, because
-    /// the question is how often the creature drops the item, not how often
-    /// you fancied picking it up.
-    ///
-    /// Not a probability, and it can exceed 1: the client writes one line per
-    /// slot on the corpse, so a creature that drops two of an item yields two
-    /// sightings from one kill. Two per kill is what happened, so the apps
-    /// show it as "per kill", not a percentage. A floor the other way: a
-    /// corpse you never opened still counts as a kill. `None` when no kill of
-    /// this creature was observed, rather than a fabricated certainty.
-    pub rate: Option<f64>,
-    pub zones: Vec<String>,
-    pub last: i64,
-    /// The instance mode this row is about: `open`, `solo`, `group` or
-    /// `instance`, or empty when the drop happened outside any fight with a
-    /// zone, which leaves its tier unknown.
-    ///
-    /// A creature at two tiers is two rows. Its loot and its kill count both
-    /// differ between them, and one rate over the pair would describe
-    /// neither. Empty from older daemons.
-    #[serde(default)]
-    pub mode: String,
-    /// The instance tier, 0 in the open world.
-    #[serde(default)]
-    pub difficulty: u8,
-}
-
-/// A looted item aggregated across the log.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LootTally {
-    pub item: String,
-    /// Quantity actually taken. Zero for an item only ever left behind.
-    pub count: u64,
-    /// Times it was seen on a corpse and left there. In live EverQuest most
-    /// of what drops is not picked up, so a list built on `count` alone is
-    /// what you fancied carrying, not what the creatures dropped. 0 from
-    /// older daemons.
-    #[serde(default)]
-    pub left: u64,
-    pub sources: Vec<String>,
-    pub last_seen: i64,
-    pub sold_total_copper: u64,
-    /// How many of this item met each fate. The same item is routinely both
-    /// kept and auto-sold across a log, so this is a breakdown rather than a
-    /// single verdict.
-    pub kept: u64,
-    pub sold: u64,
-    pub stored: u64,
-    pub transmuted: u64,
-    /// Containers it was auto-routed into.
-    pub stored_in: Vec<String>,
-    /// Items it was combined into on pickup.
-    ///
-    /// Kept apart from `stored_in` because the two are different facts that
-    /// happen to share a field in the log line: "Dragon Hoard" is where an
-    /// item sits, "Whitened Treant Fists +2" is what it became. Two items in
-    /// this log met both fates, and merging them read as nonsense.
-    pub transmuted_into: Vec<String>,
-}
 
 /// The 16 classes, in the order the spell file lists their levels.
 pub use norrlog_core::class::{Class, CLASS_CANNOT_CAST};
@@ -1344,12 +912,9 @@ pub struct GroupedAbility {
     pub dps: f64,
 }
 // ---------------------------------------------------------------------------
-// Tradeskills: `GET /api/tradeskills` is core's report; `GET /api/drops`
-// supplies where a component drops. Forage: `GET /api/forage`, moved here
-// from the daemon's record.
+// The class panels.
 
 pub use norrlog_core::class_module::{CooldownState, SongState};
-pub use norrlog_core::drops::{DropReport, DropSighting, ItemDrops};
 pub use norrlog_core::game::Game;
 pub use norrlog_core::on_others::OnOther;
 
@@ -1458,41 +1023,6 @@ pub struct AbilityShare {
     #[serde(default)]
     pub finishers: Vec<(String, u64, u64)>,
 }
-pub use norrlog_core::tradeskill::{
-    ComponentUse, CostBasis, CostComponent, CraftRecord, ItemPrice, LearnedRecipe, RecipeCost,
-    RecipeSpend, SkillCost, SkillProgress, SkillSegment, TradeskillReport, VendorPrice,
-};
-
-/// What forage has yielded, per zone.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ForageReport {
-    pub note: String,
-    pub source: String,
-    pub zones: Vec<ForageZoneRow>,
-    /// Attempts made before the log announced any zone.
-    pub unplaced: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ForageZoneRow {
-    pub zone: String,
-    pub game: String,
-    pub attempts: u64,
-    pub hits: u64,
-    pub empty: u64,
-    pub first_seen: i64,
-    pub last_seen: i64,
-    pub items: Vec<ForagedItem>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ForagedItem {
-    pub item: String,
-    pub times: u64,
-}
-
-// Tells: `GET /api/tells`, core's report.
-pub use norrlog_core::tells::{Conversation, TellMessage, TellReport};
 
 // ---------------------------------------------------------------------------
 // Alerts: `GET /api/alerts`, `POST /api/alerts`, `POST /api/alerts/delete`
@@ -1529,13 +1059,6 @@ pub struct LinesReply {
     pub live: bool,
 }
 
-// ---------------------------------------------------------------------------
-// Bestiary: `GET /api/bestiary` is core's report, merged across every log on
-// file for the game being followed.
-
-pub use norrlog_core::bestiary::{
-    BestiaryReport, ConsideredLevel, CreatureKind, MeleeAgainst, NpcCast, NpcProfile,
-};
 pub use norrlog_core::zone::{Mode, TIER_NAMES};
 
 // ---------------------------------------------------------------------------
@@ -1577,20 +1100,4 @@ pub struct SearchReply {
     /// is not there.
     #[serde(default)]
     pub error: Option<String>,
-}
-
-/// The achievements dump's types, for `GET /api/achievements`.
-pub use norrlog_core::achievements;
-
-/// `GET /api/achievements`: this character's achievements dump, with the
-/// named kills the log shows since it was written.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct AchievementsReply {
-    /// A dump was found for this character.
-    pub read: bool,
-    /// How old it is, in seconds.
-    pub age_seconds: Option<u64>,
-    /// Objectives the dump has open that the log shows killed since.
-    pub killed_since: usize,
-    pub categories: Vec<norrlog_core::achievements::Category>,
 }

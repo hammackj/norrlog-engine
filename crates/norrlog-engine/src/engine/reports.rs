@@ -104,52 +104,15 @@ impl Engine {
         r
     }
 
-    /// History worth keeping between sessions.
-    ///
-    /// Only boss kills, the fights that contained them, levels and AA are
-    /// persisted. Ordinary trash fights are deliberately left out: there are
-    /// thousands, they are re-derivable from the log, and none of them backs a
-    /// build guide. Each kill is matched to the encounter it happened in so
-    /// the stored row carries the fight's duration and your damage, which is
-    /// what per-raid averages are built from.
-    pub fn history_to_persist(&self) -> HistoryRows {
-        let mut kills = Vec::new();
-        let mut encs = Vec::new();
-
-        for k in self.lockouts.kills() {
-            let summary = self
-                .encounter_containing(k.timestamp)
-                .map(|e| self.summarise(e, false));
-            let (duration, your_damage, your_dps) = summary
-                .as_ref()
-                .map(|s| (s.duration, s.your_damage, s.your_dps))
-                .unwrap_or((0, 0, 0.0));
-            let build = self.build_label(k.timestamp);
-            kills.push(crate::stored::StoredKill {
-                timestamp: k.timestamp,
-                boss: k.boss.clone(),
-                difficulty: k.difficulty,
-                zone: k.zone.clone(),
-                solo: k.solo,
-                build: build.clone(),
-                duration,
-                your_damage,
-                your_dps,
-            });
-        }
-
-        // Every fight, not only the ones that happened to contain a boss.
-        // Encounters used to reach the store solely as a boss kill's companion,
-        // which meant the build that fought an ordinary fight was lost on
-        // restart and none of it could be searched by class combination.
-        for e in self
-            .encounters
+    /// Fights worth keeping between sessions: every significant one you
+    /// took part in, with the build that fought it.
+    pub fn history_to_persist(&self) -> Vec<crate::stored::StoredEncounter> {
+        self.encounters
             .iter()
             .chain(self.tracker.current())
             .filter(|e| e.is_significant() && e.involves_you())
             .map(|e| self.summarise(e, false))
-        {
-            encs.push(crate::stored::StoredEncounter {
+            .map(|e| crate::stored::StoredEncounter {
                 start: e.start,
                 end: e.end,
                 title: e.title,
@@ -162,246 +125,13 @@ impl Engine {
                 deaths: e.your_deaths as u32,
                 build: e.build,
                 difficulty: e.difficulty,
-            });
-        }
-
-        let levels = self
-            .levels_with_build()
-            .into_iter()
-            .filter(|l| l.level.is_some() && l.complete)
-            .map(|l| crate::stored::StoredLevel {
-                level: l.level.unwrap_or(0),
-                started: l.started,
-                ended: l.ended.unwrap_or(0),
-                seconds: l.seconds,
-                kills: l.kills,
-                percent: l.percent,
-                build: l.build.clone(),
-                zones: serde_json::to_string(&l.zones).unwrap_or_else(|_| "[]".into()),
             })
-            .collect();
-
-        // The stored rank is the *client* ladder position, not the rank the
-        // player has. Nothing here reads it back: it is kept for lining up
-        // against a per-rank price list, which numbers a toggle's ladder the
-        // way the client does, ten entries for five ranks. Storing the real
-        // rank would land every observation on the wrong rung of that ladder.
-        let aa = self
-            .exp
-            .aa_purchases()
-            .into_iter()
-            .map(|p| (p.ability, p.client_rank, p.spent, p.last_seen))
-            .collect();
-
-        (kills, encs, levels, aa)
-    }
-
-    /// The AA catalogue from `/alt list`, matched against what has been bought.
-    pub fn aa_report(&self) -> AaReport {
-        let owned: std::collections::HashMap<String, (u32, u32)> = self
-            .exp
-            .aa_purchases()
-            .into_iter()
-            // The client rank, because the `/alt list` ladder is numbered that
-            // way — a toggle's rank 5 sits at position 10 in the dump.
-            .map(|p| (p.ability.to_lowercase(), (p.client_rank, p.spent)))
-            .collect();
-        self.aa.report(&owned)
-    }
-
-    /// Private conversations, threaded by correspondent.
-    /// Everything the log shows dying at or after `since`, in your fights,
-    /// as [`norrlog_core::achievements::kill_key`]s.
-    pub fn killed_since(&self, since: i64) -> std::collections::HashSet<String> {
-        self.encounters
-            .iter()
-            .chain(self.tracker.current())
-            .filter(|e| e.end >= since)
-            .flat_map(|e| &e.deaths)
-            .filter(|d| d.timestamp >= since)
-            .map(|d| norrlog_core::achievements::kill_key(&d.victim))
             .collect()
-    }
-
-    pub fn tell_report(&self) -> TellReport {
-        self.tells.report()
-    }
-
-    /// Tradeskill activity: skill progress, combines and components.
-    pub fn tradeskill_report(&self) -> TradeskillReport {
-        // Tagged with the game by the collector.
-        self.trades.report()
-    }
-
-    /// Where items were seen coming from, and how often.
-    pub fn drop_report(&self) -> DropReport {
-        self.combat.drop_tracker().report()
-    }
-
-    /// Creature profiles, keyed by zone, mode and difficulty.
-    /// What considers in this log said, keyed to join the bestiary.
-    pub fn considers_seen(&self) -> norrlog_core::bestiary::ConsiderSeen {
-        let mut out = norrlog_core::bestiary::ConsiderSeen::new();
-        for c in self.record.considered().values() {
-            let e = out
-                .entry(norrlog_core::bestiary::consider_key(&c.name))
-                .or_default();
-            for (&level, &times) in &c.levels {
-                *e.0.entry(level).or_default() += times;
-            }
-            e.1 |= c.rare;
-        }
-        out
-    }
-
-    pub fn bestiary_report(&self) -> BestiaryReport {
-        self.combat.bestiary().report()
-    }
-
-    /// Every health measurement this log produced, one row per death.
-    ///
-    /// Separate from the report because it is evidence rather than a summary:
-    /// the store keeps these so a median can be taken across every log, which
-    /// no amount of per-log spreads would allow.
-    pub fn bestiary_health_samples(&self) -> Vec<HealthSample> {
-        self.combat.bestiary().health_samples()
     }
 
     /// Which game this engine's log is from.
     pub fn game(&self) -> Game {
-        self.combat.drop_tracker().game()
-    }
-
-    /// The record as it stands, settled but not disturbed.
-    ///
-    /// See [`crate::record`] for why this clones rather than finishing the
-    /// live collectors in place.
-    pub fn record(&self) -> crate::record::Settled {
-        self.record.settle(
-            &self.player,
-            self.combat.drop_tracker().game(),
-            self.feed_zone.as_deref(),
-        )
-    }
-
-    /// Every record report, filed under `source`.
-    ///
-    /// `source` is the log's stem, which is the tag these rows have always
-    /// carried.
-    pub fn record_reports(&self, source: &str) -> crate::record::Reports {
-        self.record().reports(source)
-    }
-
-    /// Everything known about the items this log has touched, gathered into
-    /// one record per item.
-    ///
-    /// This is the shape a reference site wants: an item, what makes it, what
-    /// it goes into, what drops it, what it sells for — with the observed
-    /// parts kept apart from the curated ones, so a reader can always tell a
-    /// recipe someone typed in from a drop this character actually saw.
-    ///
-    /// An item's `skill` is what this character's combines showed, else the
-    /// one tradeskill this log's game makes it in by the book; a product
-    /// the game's recipes disagree on is left without one. `made_by` keeps
-    /// every game's recipes, each with its own tag.
-    pub fn item_database(&self) -> ItemDatabase {
-        use norrlog_core::recipe::RecipeBook;
-        let game = self.combat.drop_tracker().game();
-        self.item_database_from(RecipeBook::embedded(), RecipeBook::embedded_for(game))
-    }
-
-    /// [`Engine::item_database`] from `book`, with `scoped` (`book` narrowed
-    /// to this log's game) answering for the skill.
-    pub(crate) fn item_database_from(
-        &self,
-        book: &norrlog_core::recipe::RecipeBook,
-        scoped: &norrlog_core::recipe::RecipeBook,
-    ) -> ItemDatabase {
-        let trades = self.trades.report();
-        let drops = self.combat.drop_tracker().report();
-
-        let game = drops.game;
-        let mut items: std::collections::BTreeMap<String, ItemEntry> =
-            std::collections::BTreeMap::new();
-        macro_rules! entry {
-            ($name:expr) => {
-                items
-                    .entry($name.to_lowercase())
-                    .or_insert_with(|| ItemEntry {
-                        item: $name.to_string(),
-                        game,
-                        ..Default::default()
-                    })
-            };
-        }
-
-        // Curated: every recipe in the book, indexed both ways — what makes
-        // this item, and what this item goes into.
-        for r in &book.recipes {
-            entry!(r.product).made_by.push(r.clone());
-            for c in r.components.iter().flatten() {
-                let u = entry!(c.item);
-                if !u.used_in.iter().any(|p| p.eq_ignore_ascii_case(&r.product)) {
-                    u.used_in.push(r.product.clone());
-                }
-            }
-        }
-        for t in &book.tools {
-            entry!(t).tool = true;
-        }
-
-        // Observed: drops, merchant prices, and combines attempted.
-        for d in &drops.items {
-            entry!(d.item).dropped_by = d.sources.clone();
-        }
-        for p in &trades.prices {
-            let e = entry!(p.item);
-            e.merchant_copper = Some(p.unit_copper);
-            e.bought = p.bought;
-            e.sold_by = p.vendors.clone();
-        }
-        for c in &trades.crafts {
-            let e = entry!(c.item);
-            e.combines = c.attempts() as u64;
-            e.combine_successes = c.successes as u64;
-            if e.skill.is_none() {
-                e.skill = c.skill.clone();
-            }
-        }
-        for cu in &trades.components {
-            entry!(cu.item).consumed = cu.used;
-        }
-
-        let mut items: Vec<ItemEntry> = items.into_values().collect();
-        for e in &mut items {
-            // Not the first recipe's: that may be the other game's, or one
-            // of several this game's recipes disagree on.
-            if e.skill.is_none() {
-                e.skill = scoped.skill_for(&e.item).map(str::to_string);
-            }
-            e.used_in.sort();
-        }
-        items.sort_by_key(|a| a.item.to_lowercase());
-
-        ItemDatabase {
-            game: drops.game,
-            character: self.player.clone(),
-            items,
-            kills: drops.kills,
-        }
-    }
-
-    /// Missions' replay timers: those running, and those run out within a
-    /// day.
-    pub fn replay_report(&self, now: i64) -> norrlog_core::replay::ReplayReport {
-        self.replays.report(now)
-    }
-
-    /// Weekly and daily boss lockout grid.
-    pub fn lockout_report(&self, now: i64) -> LockoutReport {
-        let mut r = self.lockouts.report(now);
-        r.current_build = self.build_label(now);
-        r
+        self.game
     }
 
     /// Everything that fired on its own, rated per minute of combat.
@@ -536,22 +266,6 @@ impl Engine {
         (merged, summary, fights, combat)
     }
 
-    /// Every coin this log has moved, by day, zone and kind.
-    pub fn coin(&self) -> &norrlog_core::collect::CoinCollector {
-        self.record.coin()
-    }
-
-    /// Coin taken from corpses during the current session, as each line
-    /// said it: during a fight, after one, or with none tracked at all.
-    pub fn session_coin(&self) -> u64 {
-        self.record
-            .coin()
-            .by_kind_since(self.session_start)
-            .get(&norrlog_core::collect::CoinKind::Corpse)
-            .copied()
-            .unwrap_or(0)
-    }
-
     /// Produce the current snapshot.
     ///
     /// `recent_limit` bounds the encounter list; the historical browser pages
@@ -624,9 +338,6 @@ impl Engine {
         };
         totals.sessions = self.sessions();
         totals.played_seconds = self.played_seconds();
-        totals.coin_copper = self.coin_from_corpses;
-        totals.coin_from_sales_copper = self.coin_from_sales;
-        totals.coin_total_copper = self.coin_from_corpses + self.coin_from_sales;
         // The settled fights are summed already; what is left to add is the
         // newest (late loot can still reach it) and the one in progress. A
         // sum that does not match (an engine read back without `adopt`) is
@@ -662,7 +373,6 @@ impl Engine {
                 r.effective.unwrap_or_else(|| self.resolver.level())
             },
             level_cap: self.class_levels.cap(),
-            levelling: self.class_level_report().levelling,
             zone: self.tracker.current_zone().map(str::to_string),
             zone_place: self
                 .tracker
@@ -671,18 +381,6 @@ impl Engine {
             classes,
             current: self.tracker.current().map(|e| self.summarise(e, true)),
             recent,
-            session_motes: {
-                // Cheapest tier first, which is the order they are earned in
-                // and the order the desktop panel uses.
-                let mut v: Vec<(String, u64)> = self
-                    .session_motes
-                    .iter()
-                    .map(|(k, n)| (k.clone(), *n))
-                    .collect();
-                v.sort_by(|a, b| mote_tier(&a.0).cmp(&mote_tier(&b.0)).then(a.0.cmp(&b.0)));
-                v
-            },
-            session_motes_total: self.session_motes.values().sum(),
             session_seconds: (self.last_timestamp - self.session_start).max(0),
             buffs,
             auras,
@@ -690,21 +388,6 @@ impl Engine {
             on_others: self.on_others.report(now),
             combat_text: self.combat_text.recent(),
             combat_seq: self.combat_text.seq(),
-            exp: ExpSummary {
-                percent: self.xp_percent(),
-                counted_percent: self.exp.current_percent(),
-                calibrated: self.xp_bar_applies(),
-                kills: self.exp.current_record().kills,
-                kills_to_next_level: self.kills_to_next_level(),
-                rate_per_hour: self.exp.current_rate_per_hour(now),
-                seconds_to_next_level: self.seconds_to_next_level(now),
-                aa_earned: self.exp.aa_earned(),
-                aa_spent: self.exp.aa_spent_total(),
-                aa_unspent: self.exp.aa_unspent(),
-                aa_per_hour: self.exp.aa_per_hour(now, AA_RATE_WINDOW),
-                aa_potion_charges: self.exp.aa_potion_charges(),
-                aa_potion_active: self.exp.aa_potion_likely_active(),
-            },
             totals,
             log_time: self.last_timestamp,
             live: self.live,

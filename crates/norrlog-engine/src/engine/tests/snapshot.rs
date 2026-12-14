@@ -24,7 +24,6 @@ fn buff_engine() -> Engine {
         category_id: 1,
         timer: 0,
         is_charm: false,
-        restricted_to: None,
         linked: Vec::new(),
         procs: Vec::new(),
     };
@@ -86,40 +85,6 @@ fn a_buff_reaches_the_snapshot_with_its_mark() {
         .all(|b| b.name != "Glimmerhide"));
 }
 
-/// Motes read cheapest tier first; a tier nobody knows reads last.
-#[test]
-fn session_motes_are_ordered_by_tier_and_summed() {
-    let mut e = engine();
-    feed(
-        &mut e,
-        &[
-            "[Tue Jul 28 14:00:00 2026] --You have looted a Grand Mote of Potential from a rat's corpse.--",
-            "[Tue Jul 28 14:00:01 2026] --You have looted a Shimmering Mote of Potential from a rat's corpse.--",
-            "[Tue Jul 28 14:00:02 2026] --You have looted a Minor Mote of Potential from a rat's corpse.--",
-            "[Tue Jul 28 14:00:03 2026] --You have looted a Minor Mote of Potential from a rat's corpse.--",
-            "[Tue Jul 28 14:00:04 2026] --You have looted an Infinitesimal Mote of Potential from a rat's corpse.--",
-            "[Tue Jul 28 14:00:05 2026] --You have looted a Remote Lantern from a rat's corpse.--",
-        ],
-    );
-    let s = e.snapshot(1);
-    let names: Vec<_> = s
-        .session_motes
-        .iter()
-        .map(|(n, c)| (n.as_str(), *c))
-        .collect();
-    assert_eq!(
-        names,
-        [
-            ("Infinitesimal Mote of Potential", 1),
-            ("Minor Mote of Potential", 2),
-            ("Grand Mote of Potential", 1),
-            ("Shimmering Mote of Potential", 1),
-        ],
-        "\"Remote\" is not a mote"
-    );
-    assert_eq!(s.session_motes_total, 5);
-}
-
 /// A fight that ends in silence is closed by the tick while live, and
 /// left alone while the backlog is still being read.
 #[test]
@@ -160,33 +125,13 @@ fn the_event_queue_keeps_only_the_newest() {
     let n = Engine::MOST_PENDING_EVENTS + 10;
     for i in 0..n {
         e.push_line(&format!(
-            "[Tue Jul 28 14:00:{:02} 2026] Taking a screenshot...",
+            "[Tue Jul 28 14:00:{:02} 2026] You have entered Zone {i}.",
             i % 60
         ));
     }
     let got = e.take_events();
     assert_eq!(got.len(), Engine::MOST_PENDING_EVENTS);
     assert!(e.take_events().is_empty());
-}
-
-#[test]
-fn refusals_say_what_was_refused() {
-    assert_eq!(
-        NonFiniteXpBar(f64::NAN).to_string(),
-        "NaN is not a reading of the experience bar"
-    );
-    assert_eq!(
-        ImplausibleUtcOffset(99_999).to_string(),
-        "99999s from UTC is not a time zone"
-    );
-    let mut e = engine();
-    assert_eq!(
-        e.set_utc_offset(Some(99_999)),
-        Err(ImplausibleUtcOffset(99_999))
-    );
-    assert_eq!(e.utc_offset(), None, "a refused zone changes nothing");
-    assert_eq!(e.set_utc_offset(Some(-5 * 3600)), Ok(()));
-    assert_eq!(e.utc_offset(), Some(-5 * 3600));
 }
 
 /// A checkpoint's charm failure reads back only with a kind it knows.
@@ -233,25 +178,6 @@ fn the_zone_place_drops_the_instance_suffix() {
     let place = e.zone_place().expect("a place");
     assert_eq!(place, e.snapshot(1).zone_place.unwrap());
     assert!(!place.contains("Solo"), "{place}");
-}
-
-/// Tells read on their own skip every other line, and count only tells.
-#[test]
-fn reading_tells_alone_skips_the_rest() {
-    let mut e = engine();
-    let text = "\
-[Tue Jul 28 14:00:00 2026] Brindle tells you, 'meet at the docks'
-[Tue Jul 28 14:00:01 2026] You slash a rat for 10 points of damage.
-[Tue Jul 28 14:00:02 2026] You told Brindle, 'on my way'
-not a log line at all
-";
-    let n = e.read_tells(std::io::Cursor::new(text)).unwrap();
-    assert_eq!(n, 2);
-    assert!(e.encounters().is_empty() && e.current_encounter().is_none());
-    let r = e.tell_report();
-    let v = serde_json::to_value(&r).unwrap();
-    assert!(v.to_string().contains("Brindle"), "{v}");
-    assert!(v.to_string().contains("on my way"), "{v}");
 }
 
 #[test]

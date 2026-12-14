@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **The engine is a combat parser now.** Everything that only fed the
+  non-combat views is removed:
+  - lockouts and the void rewards (`lockout`); the raid-target list moved
+    to `alert::raid_target` for the boss-killed alert;
+  - experience, the XP bar, AA experience and AA potions (`experience`,
+    `aa`), with the XP-bar setters, `Engine::set_utc_offset` and the
+    snapshot's `exp`, `levelling` and mote fields;
+  - loot tallies, drops, the bestiary, vendors and coin (`drops`,
+    `bestiary`, `npc`, `collect`, the `record` module), with
+    `Event::Pickup`, `Event::BagsChanged` and the totals' coin fields.
+    A fight still lists its own loot and coin;
+  - tradeskills, recipe books and forage (`tradeskill`, `recipe`), with
+    the bundled recipe tools;
+  - bags, the inventory dump, achievements and tells (`inventory`,
+    `achievements`, `tells`, `Engine::read_tells`);
+  - missions' replay timers (`replay`), motes, screenshot notices
+    (`Event::ScreenshotTaken`) and `Hello::features`;
+  - `feed` (`Feed`, `Observer`), which only drove the collectors;
+  - spell creature-kind restrictions (`Spell::restricted_to`).
+
+  `Engine::history_to_persist` returns the fights alone. The parser still
+  reads every line it did, so its events stay.
 - **Quest tracking is gone.** The step guides (`guide`), quest lines
   (`questline`), Plane of Sky quests (`skyquest`), the task list (`task`)
   and `QuestCollector` are removed, with their bundled quest data and the

@@ -32,10 +32,6 @@ pub struct Profile {
     /// a character holds starts there. `None` in EverQuest, where there is no
     /// such thing and a level nothing has stated is unknown.
     pub unplayed_level: Option<u32>,
-    /// Weekly and daily lockouts, with Void-Touched (the Dashboard's grid).
-    pub lockouts: bool,
-    /// Motes as loot (the Loot tab's Motes view).
-    pub motes: bool,
     /// How many times its spell-file duration a buff on you is kept, once
     /// that time has run out, before it is taken to have gone. `None` where
     /// the spell file's duration is the real one.
@@ -46,15 +42,6 @@ pub struct Profile {
     /// are seldom written. So the listed time is a floor there. A buff past
     /// it is shown with how long it has overrun, not dropped.
     pub buff_overrun: Option<u32>,
-    /// Legends' Bottle of Alternate Adventure: five doubled AA awards a
-    /// bottle, told apart by the award's size. Live EverQuest awards several
-    /// points at a time as a matter of course and has no such bottle, so
-    /// there a large award proves nothing.
-    pub aa_potions: bool,
-    /// Missions with replay timers, the Dashboard's mission tracker. Any
-    /// game's timers are read; this says the panel belongs even before one
-    /// has been seen.
-    pub missions: bool,
 }
 
 const LEGENDS: Profile = Profile {
@@ -62,11 +49,7 @@ const LEGENDS: Profile = Profile {
     level_cap: 50,
     class_slots: 3,
     unplayed_level: Some(10),
-    lockouts: true,
-    motes: true,
     buff_overrun: None,
-    aa_potions: true,
-    missions: false,
 };
 
 const EVERQUEST: Profile = Profile {
@@ -74,11 +57,7 @@ const EVERQUEST: Profile = Profile {
     level_cap: 130,
     class_slots: 1,
     unplayed_level: None,
-    lockouts: false,
-    motes: false,
     buff_overrun: Some(3),
-    aa_potions: false,
-    missions: true,
 };
 
 /// The rules for `game`.
@@ -93,21 +72,6 @@ pub fn profile(game: Game) -> Profile {
     }
 }
 
-impl Profile {
-    /// The features this game has, by the names the API and the apps use.
-    pub fn features(&self) -> Vec<&'static str> {
-        [
-            ("lockouts", self.lockouts),
-            ("motes", self.motes),
-            ("aa_potions", self.aa_potions),
-            ("missions", self.missions),
-        ]
-        .into_iter()
-        .filter_map(|(name, on)| on.then_some(name))
-        .collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,13 +81,11 @@ mod tests {
         let p = profile(Game::Unknown);
         assert_eq!(p.game, Game::Unknown);
         assert_eq!((p.level_cap, p.class_slots), (50, 3));
-        assert_eq!(p.features(), ["lockouts", "motes", "aa_potions"]);
     }
 
     #[test]
-    fn live_everquest_is_one_class_to_130_with_none_of_legends_features() {
+    fn live_everquest_is_one_class_to_130() {
         let p = profile(Game::EverQuest);
         assert_eq!((p.level_cap, p.class_slots), (130, 1));
-        assert_eq!(p.features(), ["missions"]);
     }
 }

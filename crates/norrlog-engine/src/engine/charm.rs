@@ -58,12 +58,6 @@ impl Engine {
             .on_signal(at, Signal::CharmResisted { target, how: kind });
     }
 
-    /// You, or a name the client has positively said is a person; see
-    /// [`norrlog_core::collect::CombatCollector::is_person`].
-    pub(super) fn is_a_player(&self, name: &str) -> bool {
-        self.combat.is_person(name)
-    }
-
     /// Charm state and recent failures.
     pub fn charm_report(&self) -> CharmReport {
         let now = self.now();

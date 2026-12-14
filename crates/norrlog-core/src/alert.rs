@@ -46,6 +46,41 @@ const FIRE_HISTORY: usize = 50;
 /// Default gap before the same rule may fire again for the same subject.
 const DEFAULT_COOLDOWN: i64 = 10;
 
+/// The raid targets whose death [`Signal::BossKilled`] announces, with the
+/// spellings the log uses.
+const RAID_TARGETS: &[(&str, &[&str])] = &[
+    ("Master Yael", &["master yael", "yael"]),
+    ("Cazic-Thule", &["cazic-thule", "cazic thule"]),
+    ("Lord Nagafen", &["lord nagafen", "nagafen"]),
+    ("Lady Vox", &["lady vox", "vox"]),
+    // "Phinigel Autropos pet" is a different creature and is left out by
+    // the exact-name match: killing the pet is not killing the boss.
+    ("Phinigel Autropos", &["phinigel autropos", "phinigel"]),
+    (
+        "Innoruuk",
+        &[
+            "innoruuk",
+            "innoruuk, the prince of hate",
+            "the prince of hate",
+        ],
+    ),
+    ("Trakanon", &["trakanon"]),
+    // Skyfire's three dragons, fought as one raid.
+    (
+        "Guardians of the Peak",
+        &["severilous", "talendor", "gorenaire"],
+    ),
+];
+
+/// The raid a slain creature belongs to, if it is a raid target.
+pub fn raid_target(name: &str) -> Option<&'static str> {
+    let n = name.trim().to_lowercase();
+    RAID_TARGETS
+        .iter()
+        .find(|(_, aliases)| aliases.iter().any(|a| *a == n))
+        .map(|(raid, _)| *raid)
+}
+
 /// A conclusion the engine reached that no single line states.
 ///
 /// Kept separate from [`Event`] because these are derived facts, not parses:

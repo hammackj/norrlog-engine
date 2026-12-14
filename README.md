@@ -1,14 +1,14 @@
 # norrlog-engine
 
 Reads EverQuest and EverQuest Legends log files (`eqlog_<Name>_<server>.txt`)
-into fights, damage and healing meters, experience, loot, buffs,
-lockouts and more. It is the engine behind [Norrlog](https://github.com/hammackj/norrlog),
+into fights, damage, healing and tanking meters, buffs, class timers and
+alerts: a combat parser. It is the engine behind [Norrlog](https://github.com/hammackj/norrlog),
 published separately so other programs reading the same logs get the same
 answers.
 
 | Crate | What it is |
 |---|---|
-| `norrlog-engine` | One `Engine` per log: push lines in, ask for fights, meters, experience, loot. Start here. |
+| `norrlog-engine` | One `Engine` per log: push lines in, ask for fights, meters, buffs and timers. Start here. |
 | `norrlog-core` | The parser (a line to a typed `Event`) and the separate trackers the engine wires together. |
 | `norrlog-api` | The report types the engine returns. They serialise to the JSON Norrlog's daemon serves. |
 
@@ -20,7 +20,7 @@ use std::path::Path;
 let path = "eqlog_Tharn_bertox.txt";
 let player = Parser::player_from_filename(path).unwrap();
 // Which game the log is from decides the rules (level cap, classes, what
-// experience and buffs mean). The log's folder usually says; when it does
+// buffs mean). The log's folder usually says; when it does
 // not, pass Game::EverQuest or Game::EverQuestLegends yourself. Unknown
 // reads as Legends.
 let game = Game::from_path(Path::new(path));
@@ -34,11 +34,9 @@ for fight in engine.encounters().iter().chain(engine.current_encounter()) {
 ```
 
 What the game decides, and so what a wrong or unknown `Game` gets wrong:
-the level cap and the levels experience is counted against, which classes
-exist and how a class is told, what an experience line is worth, which buffs
-and abilities the class panels track, and which features exist at all
-(missions, lockouts, motes). Damage, healing and fights are the
-same in both. `Engine::new` is the same as `Game::Unknown`, which uses
+the level cap, which classes exist and how a class is told, and which
+buffs and abilities the class panels track. Damage, healing and fights are
+the same in both. `Engine::new` is the same as `Game::Unknown`, which uses
 Legends' rules: pick the game when you know it.
 
 Runnable, over a log of your own:
@@ -59,7 +57,7 @@ only. Nothing is read from the environment.
 
 ## Bundled data
 
-The class modules and the list of tradeskill tools are compiled in. [ASSETS.md](ASSETS.md) says where each comes from and on
+The class modules are compiled in. [ASSETS.md](ASSETS.md) says where each comes from and on
 what basis it is shipped.
 
 ## Stability

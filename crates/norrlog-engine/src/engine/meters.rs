@@ -198,7 +198,7 @@ impl Engine {
             difficulty: enc
                 .zone
                 .as_deref()
-                .map(norrlog_core::lockout::difficulty_of)
+                .map(|z| norrlog_core::zone::Zone::parse(z).difficulty)
                 .unwrap_or(0),
             meter: if with_meter {
                 self.meter_for(enc)

@@ -2,7 +2,7 @@
 //! ask it what happened.
 //!
 //! [`norrlog_core`] turns a line into an [`Event`](norrlog_core::Event) and
-//! keeps the separate trackers (fights, experience, tasks, lockouts and so
+//! keeps the separate trackers (fights, buffs, procs, class timers and so
 //! on). This crate wires them together into one [`Engine`], the same one the
 //! Norrlog daemon runs, so that anything else reading the same logs gets the
 //! same answers.
@@ -16,7 +16,7 @@
 //! let path = "eqlog_Tharn_bertox.txt";
 //! let player = Parser::player_from_filename(path).unwrap();
 //! // Which game the log is from decides the rules: level cap, classes,
-//! // what experience and buffs mean. The log's folder usually says.
+//! // what buffs mean. The log's folder usually says.
 //! let game = Game::from_path(Path::new(path));
 //! let mut engine = Engine::with_game(player, SpellDb::empty(), game);
 //! engine.push_reader(std::io::BufReader::new(std::fs::File::open(path)?))?;
@@ -28,10 +28,9 @@
 //! # }
 //! ```
 //!
-//! The game decides the level cap, the classes and how one is told, what an
-//! experience line is worth, what the class panels track and which features
-//! exist (missions, lockouts, motes); damage, healing and fights do
-//! not depend on it. [`Engine::new`] is [`Game::Unknown`](norrlog_core::Game),
+//! The game decides the level cap, the classes and how one is told, and
+//! what the class panels track; damage, healing and fights do not depend
+//! on it. [`Engine::new`] is [`Game::Unknown`](norrlog_core::Game),
 //! read with Legends' rules, so pick the game when you know it.
 //!
 //! Without the game's `spells_us.txt` ([`SpellDb::load`](norrlog_core::SpellDb::load))
@@ -40,7 +39,6 @@
 //! program, runnable.
 
 mod engine;
-pub mod record;
 mod settings;
 pub mod stored;
 
@@ -62,7 +60,7 @@ pub use engine::*;
 ///   same line resolves to another spell under another `spells_us.txt`.
 ///   Their size and modification time are enough.
 ///
-/// The player's settings (marks, classes, task and Sky definitions) need
+/// The player's settings (marks, classes) need
 /// not be in the key: [`Engine::adopt`] keeps the ones loaded now over the
 /// checkpoint's, the same as an edit made while running.
 pub const FINGERPRINT: u64 = {

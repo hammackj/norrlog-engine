@@ -5,22 +5,13 @@
 //! touches a parser or tracker directly; it reads a cheap clone of the latest
 //! snapshot. That keeps request handling lock-free apart from a brief read.
 
-use norrlog_core::aa::{AaCatalog, AaReport};
 use norrlog_core::alert::{AlertBook, AlertFire, AlertRule, Signal};
-use norrlog_core::bestiary::{BestiaryReport, HealthSample};
 use norrlog_core::class::{ClassDetector, ClassScore};
-use norrlog_core::drops::DropReport;
 use norrlog_core::encounter::{Encounter, EncounterTracker};
-use norrlog_core::experience::{ExpTracker, LevelRecord};
-use norrlog_core::feed::{Context, Observer};
 use norrlog_core::game::Game;
-use norrlog_core::lockout::{LockoutReport, LockoutTracker};
-use norrlog_core::npc::NpcTracker;
 use norrlog_core::procs::{ProcRegistry, ProcReport, ProcTracker};
 use norrlog_core::roster::Role;
 use norrlog_core::spell::{BuffMark, SpellDb, SpellResolver};
-use norrlog_core::tells::{TellReport, TellTracker};
-use norrlog_core::tradeskill::TradeskillReport;
 use norrlog_core::{Event, LogEntry, Parser, SpellbookChangeKind};
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -107,50 +98,7 @@ pub struct BuffInfo {
     pub beneficial: bool,
 }
 
-pub use norrlog_api::{ClassInfo, ExperienceReport, LootDetail, LootSource, LootTally, Totals};
-
-/// An item seen on a corpse and deliberately not taken.
-///
-/// No quantity: the client does not say how many were lying there, only that
-/// the item was. Counting one would be inventing a number, and a stack left
-/// behind is one sighting either way.
-#[derive(serde::Deserialize, Debug, Clone, Serialize)]
-pub struct LeftRecord {
-    pub timestamp: i64,
-    pub item: String,
-    /// The corpse it was left on. Always named — the line has nowhere else to
-    /// put it — but kept optional to match [`LootRecord`](norrlog_core::encounter::LootRecord).
-    pub source: Option<String>,
-}
-
-/// An item you picked up recently and probably still have.
-///
-/// Built by [`Engine::recent_pickups`], which documents why "probably" is the
-/// strongest word available here.
-#[derive(Debug, Clone, Serialize)]
-pub struct RecentPickup {
-    /// The name as the client wrote it, ungraded by construction.
-    pub item: String,
-    /// When it was last picked up, in the log's clock.
-    pub at: i64,
-    /// How many arrived inside the window.
-    pub count: u64,
-    /// The most recent corpse it came off, when the log named one.
-    pub source: Option<String>,
-    /// Whether it is still in your bags.
-    ///
-    /// Not a filter, a label. Something auto-sold on pickup is gone from your
-    /// inventory but the client still writes a clickable item link into chat
-    /// for it, and that link opens the same tooltip — so it can be
-    /// photographed, just from a different place. The panel says which.
-    pub held: bool,
-    /// Where you were standing when the most recent copy arrived.
-    ///
-    /// The parsed place name, so it can be compared against the zones the item
-    /// site lists for the item. `None` when the log cannot say — see
-    /// [`Engine::zone_at`] — and a missing zone makes no claim either way.
-    pub zone: Option<String>,
-}
+pub use norrlog_api::{ClassInfo, Totals};
 
 /// One row of an incoming-damage breakdown.
 #[derive(Debug, Clone, Serialize)]
@@ -186,69 +134,6 @@ pub struct IncomingReport {
     pub encounter_id: Option<u64>,
 }
 
-/// Live experience summary carried in every snapshot.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct ExpSummary {
-    /// Progress through the level: what the player last read off their bar
-    /// plus what the log added since, when they have set it for this level;
-    /// otherwise what the log adds up to on its own.
-    pub percent: f64,
-    /// What the log adds up to on its own. It falls short of the bar
-    /// wherever the log did not see the experience (a level begun before
-    /// the log, a gain it does not print).
-    pub counted_percent: f64,
-    /// Whether `percent` starts from a figure the player set.
-    pub calibrated: bool,
-    pub kills: u32,
-    /// Kills still to go at this level's experience per kill, rounded up;
-    /// `None` before the level has a kill to go by.
-    pub kills_to_next_level: Option<u32>,
-    pub rate_per_hour: f64,
-    pub seconds_to_next_level: Option<i64>,
-    pub aa_earned: u32,
-    pub aa_unspent: u32,
-    /// Lifetime points spent. Shown rather than earned, because spent and
-    /// unspent are the pair the character sheet shows and so the pair the
-    /// player can check at a glance.
-    pub aa_spent: u32,
-    pub aa_per_hour: f64,
-    /// Doubled awards remaining from experience potions.
-    pub aa_potion_charges: u32,
-    pub aa_potion_active: bool,
-}
-
-/// What a flush writes of the engine's history: boss kills, encounters,
-/// levels, and AA purchases as (ability, rank, cost, when).
-pub type HistoryRows = (
-    Vec<crate::stored::StoredKill>,
-    Vec<crate::stored::StoredEncounter>,
-    Vec<crate::stored::StoredLevel>,
-    Vec<(String, u32, u32, i64)>,
-);
-
-/// The experience bar as the player read it: `stated` percent on `level`,
-/// when the log had counted `counted` of that level. The log never prints
-/// the bar, only gains, so a level begun before the log, or a gain it does
-/// not print, leaves the count short; this is the correction.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
-pub struct XpBar {
-    pub level: u32,
-    pub stated: f64,
-    pub counted: f64,
-}
-
-/// A bar reading refused because a percentage in it is NaN or infinite.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NonFiniteXpBar(pub f64);
-
-impl std::fmt::Display for NonFiniteXpBar {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} is not a reading of the experience bar", self.0)
-    }
-}
-
-impl std::error::Error for NonFiniteXpBar {}
-
 /// Everything the UI needs, as of the last processed line.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Snapshot {
@@ -260,8 +145,6 @@ pub struct Snapshot {
     pub level: u32,
     /// The game's level cap, for the overlay's capped readout.
     pub level_cap: u32,
-    /// The class earning experience, when it can be pinned down.
-    pub levelling: Option<String>,
     pub zone: Option<String>,
     /// The place, with the instance mode and tier stripped off.
     ///
@@ -286,17 +169,6 @@ pub struct Snapshot {
     pub current: Option<EncounterSummary>,
     /// Completed fights, newest first.
     pub recent: Vec<EncounterSummary>,
-    /// Motes looted this session, biggest tier last, with the total.
-    ///
-    /// Carried on the snapshot rather than fetched: the overlay renders from
-    /// this and nothing else, and a second poll loop for one panel would be a
-    /// second thing to keep in step. Kept as a running tally so the cost is a
-    /// map bump per looted line rather than a walk of every item on every
-    /// snapshot.
-    #[serde(default)]
-    pub session_motes: Vec<(String, u64)>,
-    #[serde(default)]
-    pub session_motes_total: u64,
     /// Seconds the current sitting has been going, so a per-hour figure can be
     /// worked out without a second request. Measured against the log's own
     /// clock — the wall clock is a timezone away from it.
@@ -318,8 +190,6 @@ pub struct Snapshot {
     /// mid-fight starts from here rather than replaying what is listed.
     #[serde(default)]
     pub combat_seq: u64,
-    /// Progress through the current level, and the rate it is moving at.
-    pub exp: ExpSummary,
     pub totals: Totals,
     /// Log timestamp of the most recent line processed.
     pub log_time: i64,
@@ -349,11 +219,6 @@ pub struct Snapshot {
 /// Only has to cover the gap between two publishes, which is a poll interval.
 const SNAPSHOT_ALERTS: u64 = 20;
 
-/// Window for the "AA per hour" figure.
-///
-/// Wider than the experience window: points arrive as whole units and far less
-/// often, so a short window reads zero most of the time.
-/// How long a charm failure stays on the overlay.
 /// Fallback session boundary, used only until a logon is seen.
 ///
 /// The client announces each logon outright, which is what normally starts a
@@ -362,47 +227,11 @@ const SNAPSHOT_ALERTS: u64 = 20;
 /// single session would be worse than guessing from its quiet stretches.
 const SESSION_GAP_SECONDS: i64 = 30 * 60;
 
+/// How long a charm failure stays on the overlay.
 const CHARM_FAILURE_WINDOW: i64 = 300;
 /// Hard cap on retained failures, so a pathological fight cannot grow the list
 /// without bound.
 const CHARM_FAILURE_MAX: usize = 50;
-
-const AA_RATE_WINDOW: i64 = 2 * 3600;
-
-/// Rank a mote tier, so the panel reads in the order they are earned.
-///
-/// Unknown adjectives sort last rather than first: a tier nobody has taught
-/// this function about is more likely to be a new high one than a new low one.
-fn mote_tier(name: &str) -> u8 {
-    let n = name.to_lowercase();
-    for (i, tier) in [
-        "infinitesimal",
-        "minor",
-        "lesser",
-        "intermediate",
-        "greater",
-        "major",
-        "grand",
-    ]
-    .iter()
-    .enumerate()
-    {
-        if n.contains(tier) {
-            return i as u8;
-        }
-    }
-    u8::MAX
-}
-
-/// Whether a looted item is a Mote of Potential.
-///
-/// Matched on the word rather than the full name because the tiers differ only
-/// by their adjective — Infinitesimal, Minor, Lesser, Major — and a new one
-/// would otherwise go uncounted until somebody noticed.
-fn is_mote(item: &str) -> bool {
-    item.split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|w| w.eq_ignore_ascii_case("mote"))
-}
 
 /// A settings file as read at startup.
 enum Loaded<T> {
@@ -429,33 +258,6 @@ struct UnsavedEdits {
     class_modules: Vec<(String, bool)>,
 }
 
-/// Offsets from UTC a player's clock can have: UTC-12 to UTC+14.
-pub const PLAUSIBLE_UTC_OFFSETS: std::ops::RangeInclusive<i64> = -12 * 3600..=14 * 3600;
-
-/// How far a live line's measured offset may be from a quarter hour and
-/// still be read as a time zone: a line read a little after it was written,
-/// or a system clock a little off. Past this it was not written just now.
-const ZONE_SLACK: i64 = 5 * 60;
-
-/// The time zone a measured log-minus-system offset shows, if it shows one.
-fn zone_of(offset: i64) -> Option<i64> {
-    let zone = (offset as f64 / 900.0).round() as i64 * 900;
-    ((zone - offset).abs() <= ZONE_SLACK && PLAUSIBLE_UTC_OFFSETS.contains(&zone)).then_some(zone)
-}
-
-/// A time zone refused by [`Engine::set_utc_offset`]: further from UTC than
-/// any clock is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImplausibleUtcOffset(pub i64);
-
-impl std::fmt::Display for ImplausibleUtcOffset {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}s from UTC is not a time zone", self.0)
-    }
-}
-
-impl std::error::Error for ImplausibleUtcOffset {}
-
 /// Wall-clock seconds since the Unix epoch.
 fn system_now() -> i64 {
     std::time::SystemTime::now()
@@ -463,64 +265,6 @@ fn system_now() -> i64 {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
-
-/// Everything known about one item, curated and observed kept apart.
-///
-/// The separation is the point. A recipe comes from a reference site and is
-/// true of the game; a drop, a price or a combine count comes from one
-/// character's log and is true of what that character happened to see. Merging
-/// them would produce a record nobody could audit later.
-#[derive(Debug, Clone, Default, serde::Serialize)]
-pub struct ItemEntry {
-    pub item: String,
-    /// Which game the *observations* are from. Curated recipes carry their own
-    /// game tag, since a book entry may describe a game this log is not.
-    pub game: norrlog_core::game::Game,
-    /// The tradeskill that makes it, when known.
-    pub skill: Option<String>,
-    /// Curated: recipes that produce it.
-    pub made_by: Vec<norrlog_core::recipe::Recipe>,
-    /// Curated: products it is a component of.
-    pub used_in: Vec<String>,
-    /// Curated: a tool a combine hands back rather than consumes.
-    pub tool: bool,
-    /// Observed: creatures it was looted from.
-    pub dropped_by: Vec<norrlog_core::drops::DropSighting>,
-    /// Observed: the last unit price a merchant charged, in copper.
-    pub merchant_copper: Option<u64>,
-    /// Observed: how many were bought.
-    pub bought: u64,
-    /// Observed: who sold it and where — the counterpart to `dropped_by`, and
-    /// the other way an item enters the world.
-    pub sold_by: Vec<norrlog_core::tradeskill::VendorPrice>,
-    /// Observed: combines attempted at it, and how many succeeded.
-    pub combines: u64,
-    pub combine_successes: u64,
-    /// Observed: how many were consumed by combines.
-    pub consumed: u64,
-}
-
-/// The item database this log has contributed to.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct ItemDatabase {
-    /// The game the observations describe. `unknown` when the install could
-    /// not be identified — see [`norrlog_core::game`].
-    pub game: norrlog_core::game::Game,
-    /// Whose log the observations came from.
-    pub character: String,
-    pub items: Vec<ItemEntry>,
-    /// Creatures killed and how often, as the denominator behind every
-    /// sighting count. Not a drop rate: corpses you never looted are in here
-    /// too, so a rate derived from it is a floor.
-    pub kills: Vec<(String, u64)>,
-}
-
-/// Owns the parsing pipeline and derives snapshots from it.
-/// How long a grant waits for the level-up that explains it.
-///
-/// In every log on file the two share a timestamp; a second of slack costs
-/// nothing and covers a log written either side of a tick.
-const GRANT_WINDOW: i64 = 1;
 
 /// The user's word on what a name in the meter is.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -556,15 +300,6 @@ pub struct Engine {
     /// Your spells running on others, for the overlay's `others` panel.
     on_others: norrlog_core::on_others::OnOthers,
     combat_text: norrlog_core::combat_text::CombatTexts,
-    /// What the player read off their experience bar, if they set it.
-    xp_bar: Option<XpBar>,
-    /// A level-up the bar reading applied to, and where the bar truly stood
-    /// before it, until the gain that caused it arrives; see
-    /// [`Engine::carry_xp_bar`].
-    xp_ding: Option<(i64, f64)>,
-    /// The bar reading moved on by itself (carried over a level-up) since it
-    /// was last saved.
-    xp_bar_moved: bool,
     resolver: SpellResolver,
     /// The last bard and shaman epic casts seen: when the next is due.
     externals: norrlog_core::class_module::ExternalCasts,
@@ -593,48 +328,23 @@ pub struct Engine {
     class_levels: norrlog_core::classlevel::ClassLevelTracker,
     /// Classes held at once in this game (`profile::class_slots`).
     class_slots: u8,
-    exp: ExpTracker,
     /// Effects that fire on their own: weapon and buff procs, and worn item
     /// procs. Which spells are procs comes from the spell file, so this knows
     /// nothing until one is loaded.
     procs: ProcTracker,
-    /// Spells the game handed over, and the ones not yet attributed.
-    ///
-    /// Two fields because the log states the effect before the cause: the
-    /// grant lines come first and the `Welcome to level 7!` that explains them
-    /// comes after, so a grant cannot be filed the moment it is read.
-    grants: Vec<crate::stored::StoredGrant>,
-    pending_grants: Vec<(i64, String)>,
-    lockouts: LockoutTracker,
-    /// Missions' replay timers.
-    #[serde(default)]
-    replays: norrlog_core::replay::ReplayTracker,
-    aa: AaCatalog,
-    /// Private conversations: never written into a checkpoint, which would
-    /// be one more copy of them beside the log. After a restore,
-    /// [`Engine::read_tells`] reads them back from the log itself.
-    #[serde(skip)]
-    tells: TellTracker,
-    npcs: NpcTracker,
     /// Recent charm failures, for the resist overlay.
     charm_failures: Vec<CharmFailure>,
     /// The last charm we tried to land, so nameless failure lines can be
     /// attributed to something.
     last_charm_attempt: Option<(String, String)>,
-    /// The description line awaiting its cost, so a rank keeps its text.
-    aa_pending_desc: String,
-    /// Whether a `Description:` has been read and its `Cost per Level:` has
-    /// not. Only inside that window does an unstamped line mean anything.
-    aa_description_open: bool,
-    /// Driven as an [`Observer`], so there is one set of tradeskill rules
-    /// rather than a copy here.
-    trades: norrlog_core::collect::TradeCollector,
-    /// Drops and creature profiles, driven as an [`Observer`]. Drops are
-    /// tagged with the game they were seen
-    /// in (see [`norrlog_core::game`] for why that is not optional), and it
-    /// keeps the names the client has proved are people out of both.
-    combat: norrlog_core::collect::CombatCollector,
+    /// Which game the log is from.
+    #[serde(default)]
+    game: Game,
     encounters: Vec<Encounter>,
+    /// The last item looted, so one picked up just after its fight closed
+    /// can still join that fight.
+    #[serde(default)]
+    last_loot: Option<norrlog_core::encounter::LootRecord>,
     /// The fights in `encounters` that can no longer change, summed: all
     /// but the newest, which late loot and coin can still reach. Kept as
     /// each is pushed, so a snapshot adds two fights, not the whole log.
@@ -645,70 +355,13 @@ pub struct Engine {
     /// it was kept reads as 0, and the sums are rebuilt.
     #[serde(default)]
     settled_count: usize,
-    /// Coin taken from corpses, and coin from items auto-sold on pickup.
-    ///
-    /// Tracked here rather than only inside encounters for the same reason as
-    /// loot: coin can arrive after a fight has closed. Sales are counted
-    /// separately from corpse coin because they are a distinct income stream —
-    /// and omitting them understated total income by more than half.
-    coin_from_corpses: u64,
-    coin_from_sales: u64,
-    /// When the game last paid you experience that no death has claimed yet.
-    ///
-    /// The game prints the experience line just before the death line of
-    /// every kill it credits to you, so that line is the game's own word on
-    /// whose kill it was. Participation (your damage on it in the open
-    /// fight) misses every kill your group, mercenary or pet finished on a
-    /// creature you never touched: Dorrak, grouped with a mercenary, had 29
-    /// greater spurbones paid out and 16 counted. Each line credits one
-    /// death and is spent on it.
-    xp_unclaimed: Option<i64>,
-    /// Whether the line being read is a death that experience paid for,
-    /// handed to the observers as [`Context::paid`].
-    paid_death: bool,
-    /// Every loot event, recorded independently of encounters.
-    ///
-    /// Loot must not depend on a fight being open. Corpses are looted *after*
-    /// combat ends, and on a boss that can be well past the encounter's idle
-    /// timeout — a real Innoruuk kill dropped an item 22 seconds after the
-    /// fight closed, and it was silently discarded. Encounters still keep their
-    /// own copy for per-fight display; this list is the authoritative tally.
-    all_loot: Vec<norrlog_core::encounter::LootRecord>,
-    /// Where you were, over time: the place name, from the moment you arrived.
-    ///
-    /// Loot carries no zone of its own, and the fight it belongs to is not a
-    /// reliable stand-in: a chest, a ground spawn or a forage happens with no
-    /// fight open at all, and those are exactly the pickups worth asking about.
-    /// Kept as arrival times rather than spans because that is what the log
-    /// gives — you are somewhere until the next zone line says otherwise.
-    ///
-    /// The parsed place name, not the client's label, so it can be compared
-    /// with a list of zones from anywhere else. See [`Snapshot::zone_place`].
-    /// The label rides along for what the place name drops: the instance's
-    /// mode and tier.
-    zone_log: Vec<(i64, String, String)>,
     /// Typed events for `/api/events`, drained after each batch. Only live
     /// lines add to it: see [`Engine::emit`].
     events: VecDeque<norrlog_api::Event>,
-    /// Items seen on a corpse and left there.
-    ///
-    /// The counterpart to `all_loot`, and in EverQuest not a small one. The
-    /// client has no auto-sell, so junk is simply not picked up: across the
-    /// sample logs 36 items were left against 42 taken, and on a real evening
-    /// the ratio runs further that way. A tally built only from `all_loot`
-    /// therefore describes what the player fancied carrying, not what the
-    /// creatures dropped.
-    ///
-    /// Kept per event rather than only as a count in the drop tracker so it
-    /// can be scoped to a session and attributed to a zone, exactly as loot
-    /// is.
-    all_left: Vec<LeftRecord>,
     player: String,
     last_timestamp: i64,
     /// When the current play session began.
     session_start: i64,
-    /// Motes looted since the current session began.
-    session_motes: std::collections::HashMap<String, u64>,
     /// Sessions seen so far, and the seconds inside them.
     ///
     /// A rate needs a denominator, and the log's span is the wrong one: it
@@ -731,34 +384,8 @@ pub struct Engine {
     /// clock cannot rewind or jump a live timer.
     #[serde(skip)]
     newest_arrived: Option<std::time::Instant>,
-    /// The player's time zone (seconds ahead of UTC) as the caller stated
-    /// it: see [`Engine::set_utc_offset`]. Wins over the measured one.
-    #[serde(skip)]
-    stated_utc_offset: Option<i64>,
-    /// The player's time zone as measured from a line that arrived live,
-    /// rounded to the quarter hour. Never from the backlog: its last line
-    /// may be weeks old. See [`Engine::utc_offset`].
-    #[serde(skip)]
-    measured_utc_offset: Option<i64>,
     live: bool,
     log_missing: bool,
-    /// The six collectors that read this log for the *record* rather than for
-    /// the screen — who was here, what considered at what, which faction a
-    /// kill moved, how high a skill has reached, and where things stood.
-    ///
-    /// Nothing on any panel needs these. They ride this parse because the
-    /// alternative is a second program opening the same file, which is how
-    /// they were read until now. See [`crate::record`].
-    record: crate::record::Record,
-    /// The zone exactly as the client announced it.
-    ///
-    /// Distinct from [`Engine::zone_log`], which holds the *parsed* place
-    /// name. The record's collectors were written against a
-    /// [`Feed`](norrlog_core::feed::Feed), which passes the raw string
-    /// through, and a row filed under "Befallen" by one reader and
-    /// "befallen" by another is two rows. Keeping the raw string is
-    /// cheaper than teaching six collectors which spelling this one is.
-    feed_zone: Option<String>,
     /// Alert rules and what they have fired.
     /// The rules come from config and are set after start, and what fired
     /// is live only: a checkpoint starts it afresh.
@@ -835,8 +462,8 @@ const TIMELINE_ENCOUNTERS: usize = 25;
 
 impl Engine {
     /// An engine for `player`'s log, not told which game it came from: it
-    /// reads with EverQuest Legends' rules (level cap, classes, what
-    /// experience and buffs mean), which are wrong for a live EverQuest log.
+    /// reads with EverQuest Legends' rules (level cap, classes, what buffs
+    /// mean), which are wrong for a live EverQuest log.
     /// Use [`with_game`](Self::with_game) when you know: the daemon always
     /// does.
     pub fn new(player: String, spell_db: SpellDb) -> Engine {
@@ -847,15 +474,11 @@ impl Engine {
     /// is recorded as being about that game rather than about EverQuest in
     /// general.
     pub fn with_game(player: String, spell_db: SpellDb, game: Game) -> Engine {
-        let kinds = spell_db.creature_kinds();
         let mut e = Engine {
             parser: Parser::new(&player),
             tracker: EncounterTracker::new(&player),
             on_others: Default::default(),
             combat_text: Default::default(),
-            xp_bar: None,
-            xp_ding: None,
-            xp_bar_moved: false,
             roster: Default::default(),
             actor_marks: Default::default(),
             actor_classes: Default::default(),
@@ -878,54 +501,31 @@ impl Engine {
             class_levels: norrlog_core::classlevel::ClassLevelTracker::for_profile(
                 &norrlog_core::profile::profile(game),
             ),
-            exp: ExpTracker::new(),
             procs: ProcTracker::new(),
-            grants: Vec::new(),
-            pending_grants: Vec::new(),
-            lockouts: LockoutTracker::new(),
-            replays: Default::default(),
-            aa: AaCatalog::new(),
-            tells: TellTracker::new(),
-            npcs: NpcTracker::new(),
             charm_failures: Vec::new(),
             last_charm_attempt: None,
-            aa_pending_desc: String::new(),
-            aa_description_open: false,
-            trades: norrlog_core::collect::TradeCollector::new(game),
-            combat: norrlog_core::collect::CombatCollector::new(&player, game)
-                .with_spell_kinds(kinds),
+            game,
             encounters: Vec::new(),
+            last_loot: None,
             settled: FightSums::default(),
             settled_count: 0,
-            coin_from_corpses: 0,
-            coin_from_sales: 0,
-            xp_unclaimed: None,
-            paid_death: false,
-            all_loot: Vec::new(),
-            zone_log: Vec::new(),
             events: VecDeque::new(),
-            all_left: Vec::new(),
             // Hand-made state that nothing can regenerate, so it sits with the
             // buff marks in the config directory rather than beside the
             // rebuildable database. See [`Engine::with_settings_dir`].
             player,
             last_timestamp: 0,
             session_start: 0,
-            session_motes: std::collections::HashMap::new(),
             sessions: 0,
             played_seconds: 0,
             seen_logon: false,
             clock_offset: None,
             newest_arrived: None,
-            stated_utc_offset: None,
-            measured_utc_offset: None,
             live: false,
             log_missing: false,
-            record: crate::record::Record::new(),
             settings_dir: None,
             settings_errors: Default::default(),
             unsaved: Default::default(),
-            feed_zone: None,
             alerts: AlertBook::new(),
             recent_lines: VecDeque::new(),
             line_seq: 0,
@@ -1156,11 +756,6 @@ impl Engine {
         self.settle();
         self.trim_timelines();
 
-        // The caller's word on the time zone, like the settings above.
-        self.stated_utc_offset = fresh.stated_utc_offset;
-        self.measured_utc_offset = fresh.measured_utc_offset;
-        self.apply_utc_offset();
-
         self.events.clear();
         self.set_live(false);
     }
@@ -1172,9 +767,7 @@ impl Engine {
         // is consumed is what keeps startup silent.
         self.alerts.arm(live);
         if live {
-            // The newest line anchors the clock, but it is no evidence of
-            // the time zone: the log may have been idle for days or weeks.
-            self.calibrate_clock(false);
+            self.calibrate_clock();
         }
     }
 
@@ -1187,53 +780,13 @@ impl Engine {
     /// freezing every buff timer during exactly the lulls you would check them
     /// in. Recalibrating makes `now()` equal "newest line plus real time
     /// elapsed since it arrived", which is self-correcting.
-    ///
-    /// `fresh` says the newest line has just arrived, written now, so the
-    /// offset it gives is also the player's time zone (to the quarter hour),
-    /// which places the server's reset on this log's clock. A zone further
-    /// from UTC than any there is ([`PLAUSIBLE_UTC_OFFSETS`]), or a reading
-    /// more than [`ZONE_SLACK`] from a quarter hour, is not taken.
-    fn calibrate_clock(&mut self, fresh: bool) {
+    fn calibrate_clock(&mut self) {
         if self.last_timestamp == 0 {
             return;
         }
         let offset = self.last_timestamp - system_now();
         self.clock_offset = Some(offset);
         self.newest_arrived = Some(std::time::Instant::now());
-        if fresh {
-            if let Some(zone) = zone_of(offset) {
-                self.measured_utc_offset = Some(zone);
-            }
-        }
-        self.apply_utc_offset();
-    }
-
-    /// State the player's time zone, `offset` seconds ahead of UTC (for
-    /// example -18000 for US Eastern standard time), or `None` to go back
-    /// to measuring it from live lines. A stated zone is used for daily and
-    /// weekly resets in place of the measured one. An offset outside
-    /// [`PLAUSIBLE_UTC_OFFSETS`] is refused and changes nothing.
-    pub fn set_utc_offset(&mut self, offset: Option<i64>) -> Result<(), ImplausibleUtcOffset> {
-        if let Some(o) = offset {
-            if !PLAUSIBLE_UTC_OFFSETS.contains(&o) {
-                return Err(ImplausibleUtcOffset(o));
-            }
-        }
-        self.stated_utc_offset = offset;
-        self.apply_utc_offset();
-        Ok(())
-    }
-
-    /// The player's time zone in use for resets, seconds ahead of UTC: the
-    /// stated one, else one measured from a line that arrived live. `None`
-    /// until either is known; resets then fall at 10:00 on the log's clock.
-    pub fn utc_offset(&self) -> Option<i64> {
-        self.stated_utc_offset.or(self.measured_utc_offset)
-    }
-
-    fn apply_utc_offset(&mut self) {
-        let zone = self.utc_offset();
-        self.lockouts.set_utc_offset(zone);
     }
 
     /// How far the log's clock runs ahead of this machine's, in seconds, once
@@ -1303,8 +856,6 @@ impl Engine {
     fn begin_session(&mut self, at: i64) {
         self.session_start = at;
         self.sessions += 1;
-        // The panel is "this session", not "since the daemon started".
-        self.session_motes.clear();
     }
 
     /// Seconds of play.
@@ -1344,75 +895,11 @@ impl Engine {
         norrlog_core::lines::each_line(reader, |l| self.push_line(l))
     }
 
-    /// Read the tells, and only the tells, from `reader`: the part of the
-    /// log a checkpoint covered, after [`Engine::adopt`], since checkpoints
-    /// leave private conversations out. Every other line is skipped
-    /// unparsed, so this is quick even over a large log. Returns the number
-    /// of tells.
-    ///
-    /// A tell is recognised by the same grammar a full parse uses
-    /// ([`norrlog_core::parser::Parser::parse_tell`]). Nothing is kept unless the whole of
-    /// `reader` is read: on a read failure the engine is left as it was, so
-    /// the same interval can simply be read again.
-    pub fn read_tells(&mut self, reader: impl std::io::BufRead) -> std::io::Result<u64> {
-        let mut tells = Vec::new();
-        norrlog_core::lines::each_line(reader, |line| {
-            if let Some(entry) = self.parser.parse_tell(line) {
-                tells.push(entry);
-            }
-        })?;
-        for entry in &tells {
-            self.on_tell(entry);
-        }
-        Ok(tells.len() as u64)
-    }
-
-    fn on_tell(&mut self, entry: &LogEntry) {
-        let Event::Tell { from, to, message } = &entry.event else {
-            return;
-        };
-        // The counterpart is whichever end is not you.
-        let outgoing = from.is_you();
-        let other = if outgoing { to } else { from };
-        self.tells.on_tell(
-            entry.timestamp,
-            &other.display(&self.player),
-            outgoing,
-            message,
-        );
-    }
-
     pub fn push_line(&mut self, line: &str) {
         let Some(entry) = self.parser.parse_line(line) else {
-            self.push_continuation(line);
             return;
         };
         self.push_entry(entry);
-    }
-
-    /// A line the client wrote with no timestamp of its own.
-    ///
-    /// The client stamps every line it writes except one: the body of a long
-    /// alternate-advancement description, which it spills across as many
-    /// lines as it needs and stamps only the first. Those continuations are
-    /// unparseable on their own — there is no timestamp to split off and no
-    /// rule that would match the prose — so they were dropped, and every
-    /// description longer than a line was silently truncated to its first.
-    ///
-    /// It is worth 1,985 lines across the sample logs, and on the largest of
-    /// them a fifth of the file. Every one sits between a `Description:` line
-    /// and the `Cost per Level:` that closes it — checked, not assumed —
-    /// which is exactly the window this appends into. Outside that window
-    /// there is nothing sensible to do with an unstamped line, and it is
-    /// dropped as before.
-    fn push_continuation(&mut self, line: &str) {
-        if !self.aa_description_open {
-            return;
-        }
-        // A blank line is a paragraph break in the middle of a description,
-        // not the end of one. Kept, so the text reads as it was written.
-        self.aa_pending_desc.push('\n');
-        self.aa_pending_desc.push_str(line.trim_end());
     }
 
     /// Record a live line for the alerts view and run the line-level rules.
@@ -1420,7 +907,6 @@ impl Engine {
         if !self.live {
             return;
         }
-        self.note_screenshot(entry);
         // Split the borrow: the rules need the player name to render "you"
         // into something speakable, and it lives on the same struct.
         let Engine {
@@ -1529,32 +1015,6 @@ impl Engine {
         self.tracker.current()
     }
 
-    // -- Screenshot marks ---------------------------------------------------
-
-    /// The line the client writes when it takes a picture.
-    ///
-    /// Matched on the text rather than given an `Event` variant because it is
-    /// not an event about the game — nothing in the world happened, and every
-    /// consumer of `Event` would have to learn to ignore it. It is a fact
-    /// about the *client*. It goes out as `Event::ScreenshotTaken`, which is
-    /// how a reader learns there is a picture to look at.
-    const TOOK_A_SHOT: &'static str = "Taking a screenshot...";
-
-    fn note_screenshot(&mut self, entry: &LogEntry) {
-        // The whole line after the timestamp, not a suffix of it. A player
-        // typing the phrase into say or a tell ends a line with it too, and
-        // ending on it is the only thing a suffix test can tell you.
-        if norrlog_core::alert::strip_timestamp(&entry.raw).trim() != Self::TOOK_A_SHOT {
-            return;
-        }
-        if let Some(off) = self.clock_offset {
-            self.emit(norrlog_api::Event::ScreenshotTaken {
-                log_ts: entry.timestamp,
-                local_ts: entry.timestamp - off,
-            });
-        }
-    }
-
     /// How many undrained events to keep. A client that stops reading loses
     /// the oldest, as a lagging broadcast receiver does; it never holds the
     /// engine's memory hostage.
@@ -1562,8 +1022,8 @@ impl Engine {
 
     /// Queue an event for `/api/events` — if the engine is live.
     ///
-    /// The initial parse replays the whole log, and announcing months of loot
-    /// to a client that has just connected would be noise, not news. The
+    /// The initial parse replays the whole log, and announcing months of zone
+    /// changes to a client that has just connected would be noise, not news. The
     /// clock offset is set by the first live line and never by a backlog one,
     /// so it is the test.
     fn emit(&mut self, e: norrlog_api::Event) {
@@ -1580,52 +1040,16 @@ impl Engine {
     pub fn take_events(&mut self) -> Vec<norrlog_api::Event> {
         self.events.drain(..).collect()
     }
-
-    /// The completed encounter a timestamp falls inside, if any.
-    fn encounter_containing(&self, ts: i64) -> Option<&Encounter> {
-        self.encounters
-            .iter()
-            .find(|e| ts >= e.start && ts <= e.end + norrlog_core::encounter::LOOT_GRACE_SECONDS)
-    }
-
-    /// Where you were at a given moment, as a place name.
-    ///
-    /// The zone line you last walked through before then, and nothing else.
-    /// The fight a moment belongs to is not a second opinion — an encounter
-    /// takes its zone from the same lines this does — so a log whose head
-    /// predates any zone line answers `None` here rather than reaching for the
-    /// zone you happen to be standing in now. A pickup that cannot be placed
-    /// should make no claim about where it came from.
-    pub fn zone_at(&self, ts: i64) -> Option<String> {
-        self.zone_log
-            .iter()
-            .rev()
-            .find(|(at, _, _)| *at <= ts)
-            .map(|(_, z, _)| z.clone())
-    }
-
-    /// [`Engine::zone_at`] as the client wrote it, mode and tier included.
-    fn zone_label_at(&self, ts: i64) -> Option<String> {
-        self.zone_log
-            .iter()
-            .rev()
-            .find(|(at, _, _)| *at <= ts)
-            .map(|(_, _, l)| l.clone())
-    }
 }
 
 mod charm;
 mod class_panel;
 mod dispatch;
 mod events;
-mod experience;
-mod loot;
+mod levels;
 mod marks;
 mod meters;
 mod reports;
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod screenshot_notice_tests;

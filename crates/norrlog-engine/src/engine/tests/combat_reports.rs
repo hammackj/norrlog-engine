@@ -76,7 +76,6 @@ fn proc_engine() -> Engine {
         category_id: 3,
         timer: 0,
         is_charm: false,
-        restricted_to: None,
         linked: Vec::new(),
         procs: Vec::new(),
     };
@@ -481,7 +480,6 @@ fn completed_encounters_feed_totals() {
     assert_eq!(s.totals.encounters, 2);
     assert_eq!(s.totals.your_damage, 105, "100 closed + 5 in progress");
     assert_eq!(s.totals.kills, 1);
-    assert_eq!(s.totals.coin_copper, 1000);
     // `recent` lists only completed fights; the open one is `current`.
     assert_eq!(s.recent.len(), 1);
     assert_eq!(s.recent[0].title, "a lesser mummy");
@@ -489,8 +487,7 @@ fn completed_encounters_feed_totals() {
 }
 
 /// A database with one charm song and one mez song that share a landing
-/// phrase — the exact ambiguity the real data contains — plus a pair of
-/// body-restricted spells for the bestiary.
+/// phrase — the exact ambiguity the real data contains.
 fn charm_db() -> SpellDb {
     use norrlog_core::class::{CLASS_CANNOT_CAST, CLASS_COUNT};
     use norrlog_core::spell::Spell;
@@ -511,29 +508,12 @@ fn charm_db() -> SpellDb {
         category_id: 0,
         timer: 0,
         is_charm,
-        restricted_to: None,
         linked: Vec::new(),
         procs: Vec::new(),
-    };
-    let restricted = |id: u32, name: &str, to: CreatureKind| Spell {
-        restricted_to: Some(to),
-        ..mk(id, name, false)
     };
     let mut m = std::collections::HashMap::new();
     m.insert(1, mk(1, "Solon's Bewitching Bravura", true));
     m.insert(2, mk(2, "Crission's Pixie Strike", false));
-    m.insert(3, restricted(3, "Expel Undead", CreatureKind::Undead));
-    // Two ranks of one spell, as the real file holds them: the log names
-    // neither rank, so both have to agree before anything is claimed.
-    m.insert(4, restricted(4, "Dismiss Summoned", CreatureKind::Summoned));
-    m.insert(
-        5,
-        restricted(5, "Dismiss Summoned Rk. II", CreatureKind::Summoned),
-    );
-    // A name shared by a restricted spell and an unrestricted one, which
-    // must therefore prove nothing.
-    m.insert(6, restricted(6, "Ambiguous Word", CreatureKind::Undead));
-    m.insert(7, mk(7, "Ambiguous Word", false));
     SpellDb::from_spells(m)
 }
 
@@ -561,7 +541,6 @@ fn a_class_switch_clears_buffs_and_a_camp_pauses_them() {
         category_id: 0,
         timer: 0,
         is_charm: false,
-        restricted_to: None,
         linked: Vec::new(),
         procs: Vec::new(),
     };
@@ -674,7 +653,6 @@ fn harm_touch_db() -> SpellDb {
         category_id: 0,
         timer: 0,
         is_charm: false,
-        restricted_to: None,
         linked: Vec::new(),
         procs: Vec::new(),
     };
@@ -708,7 +686,6 @@ fn thief_db() -> SpellDb {
         category_id: 0,
         timer: 0,
         is_charm: false,
-        restricted_to: None,
         linked: Vec::new(),
         procs: Vec::new(),
     };
@@ -780,7 +757,6 @@ fn epic_db() -> SpellDb {
         category_id: 0,
         timer: 0,
         is_charm: false,
-        restricted_to: None,
         linked: Vec::new(),
         procs: Vec::new(),
     };
@@ -901,33 +877,6 @@ fn your_thiefs_vision_is_named_by_your_activation() {
     );
 }
 
-/// What died in your fights since a time: what a Hunter objective is
-/// ticked from between achievement dumps.
-#[test]
-fn killed_since_names_what_died_after_the_dump() {
-    let mut e = engine();
-    feed(
-        &mut e,
-        &[
-            "[Tue Jul 28 14:00:00 2026] You have entered The Eastern Wastes.",
-            "[Tue Jul 28 14:00:10 2026] You hit Bolman for 500 points of damage.",
-            "[Tue Jul 28 14:00:12 2026] You have slain Bolman!",
-            "[Tue Jul 28 15:00:10 2026] You hit Sofia the Quiet for 500 points of damage.",
-            "[Tue Jul 28 15:00:12 2026] You have slain Sofia the Quiet!",
-            "[Tue Jul 28 15:00:20 2026] You hit a snow orc for 5 points of damage.",
-        ],
-    );
-    let at = |line: &str| {
-        norrlog_core::parser::Parser::new("Tharn")
-            .parse_line(line)
-            .unwrap()
-            .timestamp
-    };
-    let since = e.killed_since(at("[Tue Jul 28 14:30:00 2026] x"));
-    assert!(since.contains("sofia the quiet"), "{since:?}");
-    assert!(!since.contains("bolman"), "before the dump");
-}
-
 /// Thief's Sight is the same line as Thief's Vision: one chip, named
 /// by whichever is up.
 #[test]
@@ -989,82 +938,6 @@ fn a_timed_rank_is_named_as_the_rank_cast() {
     for _ in 0..4 {
         assert_eq!(harm_touch_effects("Harm Touch XII"), ["Harm Touch XII"]);
     }
-}
-
-/// The body type of the 43 creatures this finds in the shipped logs comes
-/// entirely from lines like these: the game refuses to cast Expel Undead at
-/// anything that is not undead, so one landing is its own proof.
-#[test]
-fn a_body_restricted_spell_names_what_it_hit() {
-    let mut e = Engine::new("Tharn".to_string(), charm_db());
-    feed(
-        &mut e,
-        &[
-            "[Tue Jul 28 14:00:00 2026] You have entered West Commonlands.",
-            "[Tue Jul 28 14:00:01 2026] You hit a wan ghoul knight for 319 points of magic damage by Expel Undead.",
-            // An ordinary sword swing says nothing about a body.
-            "[Tue Jul 28 14:00:02 2026] You slash a giant spider for 10 points of damage.",
-        ],
-    );
-    let npcs = e.bestiary_report().npcs;
-    let ghoul = npcs
-        .iter()
-        .find(|n| n.identity().eq_ignore_ascii_case("wan ghoul knight"))
-        .expect("the ghoul was damaged, so it is in the bestiary");
-    assert_eq!(ghoul.kind, Some(CreatureKind::Undead));
-    let spider = npcs
-        .iter()
-        .find(|n| n.identity().eq_ignore_ascii_case("giant spider"))
-        .expect("the spider too");
-    assert_eq!(spider.kind, None, "nothing here proved anything about it");
-}
-
-/// Someone else's cast is the game's verdict just as much as your own, and
-/// a log carries a group's spells as well as yours.
-#[test]
-fn another_caster_proves_it_just_as_well() {
-    let mut e = Engine::new("Tharn".to_string(), charm_db());
-    feed(
-        &mut e,
-        &[
-            "[Tue Jul 28 14:00:00 2026] You have entered West Commonlands.",
-            "[Tue Jul 28 14:00:01 2026] Xeker hit a dar ghoul knight for 40 points of magic damage by Expel Undead.",
-        ],
-    );
-    let npcs = e.bestiary_report().npcs;
-    let ghoul = npcs
-        .iter()
-        .find(|n| n.identity().eq_ignore_ascii_case("dar ghoul knight"))
-        .expect("in the bestiary");
-    assert_eq!(ghoul.kind, Some(CreatureKind::Undead));
-}
-
-/// A log names a spell without its rank, and ranks are separate rows. Every
-/// candidate must agree, or the line proves nothing about which was cast.
-#[test]
-fn a_name_shared_with_an_unrestricted_spell_proves_nothing() {
-    let mut e = Engine::new("Tharn".to_string(), charm_db());
-    feed(
-        &mut e,
-        &[
-            "[Tue Jul 28 14:00:00 2026] You have entered West Commonlands.",
-            // Every rank of this one is summoned-only, so it counts.
-            "[Tue Jul 28 14:00:01 2026] You hit an air elemental for 30 points of magic damage by Dismiss Summoned.",
-            // This name belongs to both a restricted spell and a plain one.
-            "[Tue Jul 28 14:00:02 2026] You hit a hill giant for 30 points of magic damage by Ambiguous Word.",
-        ],
-    );
-    let npcs = e.bestiary_report().npcs;
-    let elemental = npcs
-        .iter()
-        .find(|n| n.identity().eq_ignore_ascii_case("air elemental"))
-        .expect("in the bestiary");
-    assert_eq!(elemental.kind, Some(CreatureKind::Summoned));
-    let giant = npcs
-        .iter()
-        .find(|n| n.identity().eq_ignore_ascii_case("hill giant"))
-        .expect("in the bestiary");
-    assert_eq!(giant.kind, None, "the cast spell cannot be identified");
 }
 
 /// A charmed pet only says "Attacking X Master" when ordered to, which on
@@ -1269,93 +1142,6 @@ fn totals_include_damage_taken() {
         ],
     );
     assert_eq!(e.snapshot(5).totals.your_damage_taken, 70);
-}
-
-/// Corpses are looted after the fight ends. On a boss the gap can exceed
-/// the encounter idle timeout, and such loot used to be dropped entirely —
-/// a real Innoruuk kill lost an item picked up 22 seconds late.
-/// A charmed pet or ally often lands the killing blow on a boss. Credit
-/// must follow participation, or those kills vanish from lockouts and
-/// experience attribution alike.
-#[test]
-fn a_kill_by_your_charmed_pet_still_counts() {
-    let mut e = engine();
-    feed(
-        &mut e,
-        &[
-            "[Fri Jul 31 22:00:00 2026] You have entered The Plane of Hate - Solo.",
-            "[Fri Jul 31 22:30:00 2026] You slash Innoruuk, the Prince of Hate for 500 points of damage.",
-            // The game credits the pet, not you.
-            "[Fri Jul 31 22:36:43 2026] Innoruuk, the Prince of Hate has been slain by Innoruuk`s Chosen!",
-        ],
-    );
-    let r = e.lockout_report(1_785_280_000);
-    let cell = r
-        .cells
-        .iter()
-        .find(|c| c.boss == "Innoruuk" && c.difficulty == 0)
-        .expect("Innoruuk row");
-    assert!(
-        cell.last_kill.is_some(),
-        "a boss you fought counts even when the pet lands the blow"
-    );
-}
-
-/// Dying is not killing something. A damage shield or thorns marks you as
-/// damaged by you, which used to be enough for your own death to pass the
-/// participation check and record you as a creature you had killed —
-/// reaching npc_kills, the bestiary, and experience attribution.
-#[test]
-fn your_own_death_is_not_a_kill() {
-    let mut e = engine();
-    for line in [
-        // The bestiary is keyed per zone, so it records nothing until one
-        // is known.
-        "[Tue Jul 28 11:59:59 2026] You have entered Nagafen's Lair.",
-        "[Tue Jul 28 12:00:00 2026] A fire giant hits YOU for 100 points of damage.",
-        "[Tue Jul 28 12:00:01 2026] A fire giant is pierced by YOUR thorns for 12 points of non-melee damage.",
-        "[Tue Jul 28 12:00:02 2026] You have been slain by a fire giant!",
-    ] {
-        e.push_line(line);
-    }
-    assert!(
-        !e.bestiary_report().npcs.iter().any(|c| c.name == "Tharn"),
-        "the player is not a creature you killed: {:?}",
-        e.bestiary_report()
-            .npcs
-            .iter()
-            .map(|c| &c.name)
-            .collect::<Vec<_>>()
-    );
-    // What killed you is still recorded, under both names it has: the
-    // identity the article is folded out of, and the name the client
-    // actually wrote.
-    let npcs = e.bestiary_report().npcs;
-    assert_eq!(
-        npcs.iter().map(|c| c.identity()).collect::<Vec<_>>(),
-        vec!["fire giant"],
-        "the giant, and only the giant"
-    );
-    assert_eq!(npcs[0].name, "a fire giant", "as the death line spelt it");
-    assert_eq!(npcs[0].deaths_to_it, 1);
-    assert_eq!(npcs[0].kills, 0, "you did not kill it; it killed you");
-}
-
-/// A boss dying with no involvement from you must not clear your lockout.
-#[test]
-fn a_kill_you_had_no_part_in_does_not_count() {
-    let mut e = engine();
-    feed(
-        &mut e,
-        &[
-            "[Fri Jul 31 22:00:00 2026] You have entered The Plane of Hate - Solo.",
-            "[Fri Jul 31 22:30:00 2026] You slash a rat for 10 points of damage.",
-            "[Fri Jul 31 22:30:05 2026] Lady Vox has been slain by a priest of Nagafen!",
-        ],
-    );
-    let r = e.lockout_report(1_785_280_000);
-    let cell = r.cells.iter().find(|c| c.boss == "Lady Vox").unwrap();
-    assert!(cell.last_kill.is_none(), "you never touched it");
 }
 
 /// The list a client reads (`norrlog_api::EncounterBrief`) is a subset
