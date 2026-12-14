@@ -971,52 +971,6 @@ pub struct LootTally {
     pub transmuted_into: Vec<String>,
 }
 
-// ---------------------------------------------------------------------------
-// `GET /api/item?name=…`: an item's hover card, from the copy bundled in the
-// daemon.
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ItemLookup {
-    /// The name asked about, graded `+N` folded off.
-    #[serde(default)]
-    pub name: String,
-    /// `bundled` or `unknown` (no card).
-    #[serde(default)]
-    pub source: String,
-    #[serde(default)]
-    pub wiki: Option<WikiItem>,
-}
-
-/// One cell of an icon sheet, served by `/api/item-icon?path=…`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SpriteIcon {
-    pub path: String,
-    /// The cell's offset into the sheet, as CSS writes it: zero or negative.
-    pub x: i32,
-    pub y: i32,
-    #[serde(default = "icon_cell")]
-    pub size: u32,
-}
-
-fn icon_cell() -> u32 {
-    40
-}
-
-/// The copy bundled in the daemon (`/api/wiki` holds them all).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WikiItem {
-    #[serde(default)]
-    pub name: String,
-    /// A `data:image/png;base64,…` URI.
-    #[serde(default)]
-    pub icon: Option<String>,
-    /// The game client's own tooltip text.
-    #[serde(default)]
-    pub stats: Option<String>,
-    #[serde(default)]
-    pub url: Option<String>,
-}
-
 /// The 16 classes, in the order the spell file lists their levels.
 pub use norrlog_core::class::{Class, CLASS_CANNOT_CAST};
 
