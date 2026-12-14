@@ -64,7 +64,7 @@ what basis it is shipped.
 
 Before 1.0 the API follows Norrlog's needs and may change between minor
 versions. The `CHANGELOG.md` says what changed. The version follows
-Norrlog's: Norrlog 0.3.1 is built with engine 0.3.1.
+Norrlog's: Norrlog 0.4.0 is built with engine 0.4.0.
 
 ## Contributing
 

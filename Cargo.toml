@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/norrlog-core", "crates/norrlog-api", "crates/norrlog-engine"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 # The oldest toolchain CI builds every target with (the msrv job).
 rust-version = "1.96"
@@ -18,5 +18,5 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
-norrlog-core = { path = "crates/norrlog-core", version = "0.3.1" }
-norrlog-api = { path = "crates/norrlog-api", version = "0.3.1" }
+norrlog-core = { path = "crates/norrlog-core", version = "0.4.0" }
+norrlog-api = { path = "crates/norrlog-api", version = "0.4.0" }
