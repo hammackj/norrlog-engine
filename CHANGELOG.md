@@ -16,6 +16,12 @@
 - **`Profile::item_site`, `Hello::collect` and `Event::CollectChanged` are
   removed**, and the item and spell cards' eqdb parts with them: an item
   card is the bundled copy, a spell card the spell file.
+- **The item-id record is gone.** `itemids` (the id registry folded from
+  inventory dumps and loot filters) is replaced by `inventory`, which reads
+  an `/outputfile inventory` dump's names and grades and nothing else.
+- **Say-markers are no longer read.** `MarkerCollector`, `Marker` and
+  `MarkerKind` (the `--EQLCartographer--` and `-- EQLDB --` blocks) are
+  removed, and the record's `carto` report with them.
 
 - **A turn-in's offer and hand-in counts are reported.** The faction
   report looked them up under the game's spelling ("Crusader Vellin")

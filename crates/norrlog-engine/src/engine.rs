@@ -755,8 +755,8 @@ pub struct Engine {
     /// Distinct from [`Engine::zone_log`], which holds the *parsed* place
     /// name. The record's collectors were written against a
     /// [`Feed`](norrlog_core::feed::Feed), which passes the raw string
-    /// through, and a marker filed under "Befallen" by one reader and
-    /// "befallen" by another is two markers. Keeping the raw string is
+    /// through, and a row filed under "Befallen" by one reader and
+    /// "befallen" by another is two rows. Keeping the raw string is
     /// cheaper than teaching six collectors which spelling this one is.
     feed_zone: Option<String>,
     /// Alert rules and what they have fired.

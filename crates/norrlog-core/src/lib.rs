@@ -41,7 +41,7 @@ pub mod event;
 pub mod experience;
 pub mod feed;
 pub mod game;
-pub mod itemids;
+pub mod inventory;
 pub mod lines;
 pub mod lockout;
 pub mod npc;
@@ -68,8 +68,8 @@ pub const SOURCE_HASH: u64 = match u64::from_str_radix(env!("NORRLOG_SOURCE_HASH
 pub use class::{Class, ClassDetector, ClassScore};
 pub use collect::{
     AaCollector, AaStep, CombatCollector, ConsiderCollector, Considered, FactionCause,
-    FactionCollector, FactionMoves, ForageCollector, Marker, MarkerCollector, MarkerKind, Player,
-    PlayerCollector, SkillCollector, TradeCollector, ZoneForage,
+    FactionCollector, FactionMoves, ForageCollector, Player, PlayerCollector, SkillCollector,
+    TradeCollector, ZoneForage,
 };
 pub use encounter::{ActorStats, Encounter, EncounterTracker};
 pub use event::{

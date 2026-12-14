@@ -34,7 +34,7 @@
 
 use norrlog_core::collect::{
     CoinCollector, ConsiderCollector, FactionCause, FactionCollector, ForageCollector,
-    MarkerCollector, MarkerKind, PlayerCollector, SkillCollector, SpotCollector,
+    PlayerCollector, SkillCollector, SpotCollector,
 };
 use norrlog_core::feed::{Context, Observer};
 use norrlog_core::game::Game;
@@ -57,12 +57,6 @@ pub fn tag(game: Game) -> &'static str {
     }
 }
 
-/// How far apart two `/loc` readings may be and still be one spawn point.
-///
-/// Matches the value the rebuild has always passed to
-/// [`MarkerCollector::spawn_points`].
-pub const SPAWN_RADIUS: f64 = 15.0;
-
 /// The `note` on each report.
 ///
 /// Constants rather than literals at the point of use because two callers
@@ -81,33 +75,9 @@ pub const SPOTS_NOTE: &str = "Creature positions from a /loc taken over its corp
                               nothing here averages them. `gap` is the seconds \
                               between the death and the reading, which is the whole \
                               reliability of the row.";
-pub const CARTO_NOTE: &str = "Map markers written down at the spot, from the log.";
 pub const SKILLS_NOTE: &str = "The highest value seen for each skill, across every log read.";
 
-/// The word a marker's kind is stored and published under.
-///
-/// Kept as a name here, and the table itself lives on the enum — three crates
-/// had grown their own copy of it. See [`MarkerKind::word`].
-pub fn marker_kind(kind: MarkerKind) -> &'static str {
-    kind.word()
-}
-
-/// The inverse, for a row read back out of the store.
-///
-/// Anything unrecognised reads as a place, which is what the collector calls
-/// a marker it could not classify — so a row written by a future version with
-/// a kind this one does not know still appears, rather than vanishing.
-pub fn kind_of(word: &str) -> &'static str {
-    match word {
-        "npc" => "npc",
-        "zone" => "zone",
-        "craft" => "craft",
-        "quest" => "quest",
-        _ => "place",
-    }
-}
-
-/// The seven collectors the engine drives alongside its own trackers.
+/// The collectors the engine drives alongside its own trackers.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Record {
     consider: ConsiderCollector,
@@ -115,7 +85,6 @@ pub struct Record {
     faction: FactionCollector,
     players: PlayerCollector,
     skills: SkillCollector,
-    markers: MarkerCollector,
     spots: SpotCollector,
     coin: CoinCollector,
 }
@@ -142,7 +111,6 @@ impl Record {
             faction: FactionCollector::new(),
             players: PlayerCollector::new(),
             skills: SkillCollector::new(),
-            markers: MarkerCollector::new(),
             spots: SpotCollector::new(),
             coin: CoinCollector::new(),
         }
@@ -170,14 +138,13 @@ impl Record {
         }
     }
 
-    fn observers(&mut self) -> [&mut dyn Observer; 8] {
+    fn observers(&mut self) -> [&mut dyn Observer; 7] {
         [
             &mut self.consider,
             &mut self.forage,
             &mut self.faction,
             &mut self.players,
             &mut self.skills,
-            &mut self.markers,
             &mut self.spots,
             &mut self.coin,
         ]
@@ -195,7 +162,6 @@ impl Record {
             faction: self.faction.clone(),
             players: self.players.clone(),
             skills: self.skills.clone(),
-            markers: self.markers.clone(),
             spots: self.spots.clone(),
             coin: self.coin.clone(),
         };
@@ -213,7 +179,6 @@ impl Record {
             &mut s.faction,
             &mut s.players,
             &mut s.skills,
-            &mut s.markers,
             &mut s.spots,
         ] {
             o.finish(&cx);
@@ -231,7 +196,6 @@ pub struct Settled {
     pub faction: FactionCollector,
     pub players: PlayerCollector,
     pub skills: SkillCollector,
-    pub markers: MarkerCollector,
     pub spots: SpotCollector,
     pub coin: CoinCollector,
 }
@@ -248,7 +212,6 @@ impl Settled {
             forage: self.forage(source),
             faction: self.faction(source),
             spots: self.spots(source),
-            carto: self.carto(source),
             skills: self.skills(),
         }
     }
@@ -406,40 +369,6 @@ impl Settled {
         }
     }
 
-    pub fn carto(&self, source: &str) -> CartoReport {
-        CartoReport {
-            note: CARTO_NOTE,
-            source: source.to_string(),
-            zones: self
-                .markers
-                .zones()
-                .iter()
-                .map(|(zone, short)| ZoneRow {
-                    zone: zone.clone(),
-                    zone_short: short.clone(),
-                    game: tag(self.game),
-                })
-                .collect(),
-            markers: self
-                .markers
-                .spawn_points(SPAWN_RADIUS)
-                .into_iter()
-                .map(|m| MarkerRow {
-                    name: m.name.clone(),
-                    kind: marker_kind(m.kind),
-                    role: m.role.clone(),
-                    zone: m.zone.clone(),
-                    zone_short: m.zone_short.clone(),
-                    x: m.x,
-                    y: m.y,
-                    z: m.z,
-                    level: m.level,
-                    game: tag(self.game),
-                })
-                .collect(),
-        }
-    }
-
     /// A ceiling is the highest anybody has reached, so this carries no
     /// `source`: it is one answer across every log, and the rebuild has
     /// always written it as one file.
@@ -464,7 +393,7 @@ impl Settled {
 
 /// Every report the record produces, in one object.
 ///
-/// The field names are the file names the rebuild wrote — `carto.<tag>.json`,
+/// The field names are the file names the rebuild wrote — `spots.<tag>.json`,
 /// `consider.<tag>.json` and so on — so a diff between this and a rebuild's
 /// output is a comparison of like-named things.
 #[derive(Debug, Clone, Serialize)]
@@ -474,7 +403,6 @@ pub struct Reports {
     pub forage: ForageReport,
     pub faction: FactionReport,
     pub spots: SpotsReport,
-    pub carto: CartoReport,
     pub skills: SkillsReport,
 }
 
@@ -578,35 +506,6 @@ pub struct SpotRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct CartoReport {
-    pub note: &'static str,
-    pub source: String,
-    pub zones: Vec<ZoneRow>,
-    pub markers: Vec<MarkerRow>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ZoneRow {
-    pub zone: String,
-    pub zone_short: String,
-    pub game: &'static str,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct MarkerRow {
-    pub name: String,
-    pub kind: &'static str,
-    pub role: String,
-    pub zone: String,
-    pub zone_short: String,
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-    pub level: Option<u32>,
-    pub game: &'static str,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct SkillsReport {
     pub note: &'static str,
     pub source: &'static str,
@@ -627,14 +526,10 @@ mod tests {
     use norrlog_core::game::Game;
     use norrlog_core::spell::SpellDb;
 
-    /// Enough of a log to move every collector at once: a zone, a `/who` that
-    /// names both the roster and the zone's shortname, a consider, a
-    /// cartographer block, a skill and a kill that moves faction.
+    /// Enough of a log to move several collectors at once: a zone, a `/who`
+    /// that names the roster, a consider and a skill.
     const LOG: &str = "\
 [Tue Jul 28 15:03:10 2026] You have entered Rivervale.
-[Tue Jul 28 15:03:11 2026] You say, '--EQLCartographer--Ranger Guildmaster'
-[Tue Jul 28 15:03:12 2026] You say, 'Hail, Megosh Thistlethorn'
-[Tue Jul 28 15:03:13 2026] Your Location is -27.08, -440.14, -11.75
 [Tue Jul 28 15:03:14 2026] Megosh Thistlethorn glowers at you dubiously -- what would you like your tombstone to say? (Lvl: 70)
 [Tue Jul 28 15:03:15 2026] [50 WAR/DRU/BRD] Tharn (Ogre) ZONE: Rivervale (rivervale)
 [Tue Jul 28 15:03:16 2026] You have become better at Baking! (42)
@@ -703,65 +598,5 @@ mod tests {
             "the skill line was read: {:?}",
             r.skills.skills
         );
-        assert_eq!(
-            r.carto
-                .zones
-                .iter()
-                .map(|z| (z.zone.as_str(), z.zone_short.as_str()))
-                .collect::<Vec<_>>(),
-            vec![("Rivervale", "rivervale")],
-            "/who states the zone-name to shortname pairing"
-        );
-        assert_eq!(
-            r.carto
-                .markers
-                .iter()
-                .map(|m| m.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["Megosh Thistlethorn"],
-            "the cartographer block became a marker"
-        );
-    }
-
-    /// A marker block is open until something closes it, and a live log never
-    /// ends. Reading the record settles a *copy*, so the live collector keeps
-    /// its pending state — and reading twice does not produce the marker
-    /// twice.
-    #[test]
-    fn reading_the_record_does_not_disturb_it() {
-        // Everything but the trailing /who, so the marker block is still open.
-        let open = LOG.lines().take(5).collect::<Vec<_>>().join("\n");
-        let mut e = engine_over(&open);
-
-        let first = e.record_reports("t");
-        let second = e.record_reports("t");
-        assert_eq!(
-            first.carto.markers.len(),
-            second.carto.markers.len(),
-            "settling the record twice must not double what was pending"
-        );
-
-        // And the live collector is still open, so the zone line that follows
-        // is still read into the same block rather than a new one.
-        e.push_line(
-            "[Tue Jul 28 15:03:15 2026] [50 WAR/DRU/BRD] Tharn (Ogre) ZONE: Rivervale (rivervale)",
-        );
-        let after = e.record_reports("t");
-        assert_eq!(
-            after.carto.markers.len(),
-            1,
-            "one block is one marker, however often the record was read"
-        );
-        assert_eq!(after.carto.markers[0].zone_short, "rivervale");
-    }
-
-    /// The zone handed to the collectors is the client's own string, not the
-    /// parsed place name. A marker filed under one spelling by this reader and
-    /// another by the rebuild is two markers.
-    #[test]
-    fn the_collectors_see_the_zone_as_announced() {
-        let e = engine_over(LOG);
-        let r = e.record_reports("t");
-        assert_eq!(r.carto.markers[0].zone, "Rivervale");
     }
 }
