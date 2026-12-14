@@ -488,7 +488,6 @@ impl Engine {
         let Engine {
             record,
             trades,
-            quests,
             combat,
             tracker,
             player,
@@ -506,7 +505,6 @@ impl Engine {
         };
         record.on_entry(entry, &cx);
         trades.on_entry(entry, &cx);
-        quests.on_entry(entry, &cx);
         combat.on_entry(entry, &cx);
     }
 

@@ -166,8 +166,21 @@ pub fn parse(text: &str) -> Vec<Category> {
     out
 }
 
+/// A creature's name as kills are matched on: lower case, the leading
+/// article gone, and a backtick read as the apostrophe it stands for. The
+/// log writes "a Rotting Corpse" where an objective writes "Rotting Corpse".
+pub fn kill_key(name: &str) -> String {
+    let n = name.trim().to_lowercase().replace('`', "'");
+    for a in ["a ", "an ", "the "] {
+        if let Some(rest) = n.strip_prefix(a) {
+            return rest.trim_start().to_string();
+        }
+    }
+    n
+}
+
 /// Mark objectives the dump has open whose text is a creature the log shows
-/// killed since: `killed` holds [`crate::questline::kill_key`]s.
+/// killed since: `killed` holds [`kill_key`]s.
 ///
 /// Only an objective that is nothing but the creature's name matches, which
 /// is how every Hunter objective is written; "Kill the Xulous Prime after
@@ -180,7 +193,7 @@ pub fn mark_kills(cats: &mut [Category], killed: &HashSet<String>) -> usize {
         .flat_map(|a| a.objectives.iter_mut())
         .filter(|o| !o.done && !o.heading)
     {
-        if killed.contains(&crate::questline::kill_key(&o.text)) {
+        if killed.contains(&kill_key(&o.text)) {
             o.killed = true;
             n += 1;
         }

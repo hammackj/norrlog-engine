@@ -10,10 +10,8 @@
 //! amount of cleverness about the log will fix it: the evidence is not there.
 //!
 //! So it is supplied instead, and a product found in the book is declared
-//! rather than guessed at. The recipes come from the game itself: those the
-//! item sites have collected (eqldb for Legends, eqdb for EverQuest) and
-//! those a local collector has seen. The daemon gathers them into files for
-//! the game being played and names each with [`RecipeBook::use_file`];
+//! rather than guessed at. The recipes come from files the caller names with
+//! [`RecipeBook::use_file`] for the game being played;
 //! without any, combines are attributed from the log alone. Only the list of
 //! tools is built in. Nothing is taken from EQTraders' listings.
 //!
@@ -406,8 +404,7 @@ mod tests {
             const { std::cell::Cell::new((0, 0)) };
     }
 
-    /// A recipe as an item site serves it (eqldb's `/api/recipes`), with
-    /// fields the book does not keep, reads as a book entry.
+    /// A recipe with fields the book does not keep reads as a book entry.
     #[test]
     fn a_site_recipe_reads_as_a_book_entry() {
         let b = RecipeBook::parse(

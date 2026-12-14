@@ -88,7 +88,7 @@ fn a_location_keeps_the_clients_own_numbers() {
 /// inventing a creature out of its first word.
 ///
 /// The failure mode that matters. A patch adding a ninth attitude should
-/// cost a consider, which `eqldb-logscan --census` will show, and not
+/// cost a consider, which a census of unknown lines will show, and not
 /// produce a creature called "A".
 #[test]
 fn an_unknown_attitude_is_not_parsed_into_a_wrong_creature() {

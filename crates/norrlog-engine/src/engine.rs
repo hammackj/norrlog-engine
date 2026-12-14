@@ -18,9 +18,7 @@ use norrlog_core::lockout::{LockoutReport, LockoutTracker};
 use norrlog_core::npc::NpcTracker;
 use norrlog_core::procs::{ProcRegistry, ProcReport, ProcTracker};
 use norrlog_core::roster::Role;
-use norrlog_core::skyquest::{SkyQuestDef, SkyReport, SkyTracker};
 use norrlog_core::spell::{BuffMark, SpellDb, SpellResolver};
-use norrlog_core::task::{TaskDef, TaskReport, TaskTracker};
 use norrlog_core::tells::{TellReport, TellTracker};
 use norrlog_core::tradeskill::TradeskillReport;
 use norrlog_core::{Event, LogEntry, Parser, SpellbookChangeKind};
@@ -429,9 +427,6 @@ struct UnsavedEdits {
     actor_classes: Vec<(String, Option<String>)>,
     /// Whether the class's module is switched off.
     class_modules: Vec<(String, bool)>,
-    /// Keyed by the lowercased name, as the tracker matches them.
-    tasks: Vec<(String, TaskDef)>,
-    sky_quests: Vec<(String, SkyQuestDef)>,
 }
 
 /// Offsets from UTC a player's clock can have: UTC-12 to UTC+14.
@@ -542,8 +537,8 @@ pub struct ActorMark {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Engine {
     /// Where hand-made settings are read from and saved to: buff marks,
-    /// actor classes and marks, class modules, task and sky-quest
-    /// definitions, questline ticks. `None` keeps them in memory only.
+    /// actor classes and marks, class modules. `None` keeps them in memory
+    /// only.
     /// Not part of a checkpoint: it is where this run keeps them, not
     /// something the log said.
     #[serde(skip)]
@@ -585,12 +580,6 @@ pub struct Engine {
     cooldowns: norrlog_core::class_module::Cooldowns,
     /// The class whose reuse timers `cooldowns` was given.
     timers_for: Option<norrlog_core::class::Class>,
-    /// AA recasts by class, by ability name, from outside the log (eqdb).
-    /// See [`Engine::set_aa_recasts`].
-    aa_recasts: std::collections::HashMap<
-        norrlog_core::class::Class,
-        std::collections::HashMap<String, i64>,
-    >,
     melody: norrlog_core::class_module::Melody,
     /// Every class's module, and the classes whose module the player has
     /// switched off (`class-modules.json`).
@@ -620,14 +609,7 @@ pub struct Engine {
     /// Missions' replay timers.
     #[serde(default)]
     replays: norrlog_core::replay::ReplayTracker,
-    /// Tasks and Sky quests, driven as an [`Observer`]: the same collector
-    /// eqldb runs, so a kill is credited to a quest by one rule.
-    quests: norrlog_core::collect::QuestCollector,
     aa: AaCatalog,
-    /// AAs as the game's own data describes them, the caller's; never in a
-    /// checkpoint. See [`Engine::set_game_aas`].
-    #[serde(skip)]
-    game_aas: Vec<norrlog_core::aa::KnownAa>,
     /// Private conversations: never written into a checkpoint, which would
     /// be one more copy of them beside the log. After a restore,
     /// [`Engine::read_tells`] reads them back from the log itself.
@@ -644,11 +626,11 @@ pub struct Engine {
     /// Whether a `Description:` has been read and its `Cost per Level:` has
     /// not. Only inside that window does an unstamped line mean anything.
     aa_description_open: bool,
-    /// Driven as an [`Observer`], the same collector eqldb runs, so there is
-    /// one set of tradeskill rules rather than a copy here.
+    /// Driven as an [`Observer`], so there is one set of tradeskill rules
+    /// rather than a copy here.
     trades: norrlog_core::collect::TradeCollector,
-    /// Drops and creature profiles, driven as an [`Observer`]: the same
-    /// collector eqldb runs. Drops are tagged with the game they were seen
+    /// Drops and creature profiles, driven as an [`Observer`]. Drops are
+    /// tagged with the game they were seen
     /// in (see [`norrlog_core::game`] for why that is not optional), and it
     /// keeps the names the client has proved are people out of both.
     combat: norrlog_core::collect::CombatCollector,
@@ -879,7 +861,6 @@ impl Engine {
             actor_classes: Default::default(),
             cooldowns: Default::default(),
             timers_for: None,
-            aa_recasts: std::collections::HashMap::new(),
             melody: Default::default(),
             class_modules: norrlog_core::class_module::all(),
             class_modules_off: Default::default(),
@@ -903,12 +884,7 @@ impl Engine {
             pending_grants: Vec::new(),
             lockouts: LockoutTracker::new(),
             replays: Default::default(),
-            quests: norrlog_core::collect::QuestCollector::with(
-                TaskTracker::new(),
-                SkyTracker::new(),
-            ),
             aa: AaCatalog::new(),
-            game_aas: Vec::new(),
             tells: TellTracker::new(),
             npcs: NpcTracker::new(),
             charm_failures: Vec::new(),
@@ -1004,9 +980,6 @@ impl Engine {
         self.load_actor_marks();
         self.load_actor_classes();
         self.load_class_modules_off();
-        self.load_task_defs();
-        self.load_sky_quests();
-        self.load_guides();
         self
     }
 
@@ -1176,19 +1149,6 @@ impl Engine {
         self.actor_classes = fresh.actor_classes;
         self.class_modules = fresh.class_modules;
         self.class_modules_off = fresh.class_modules_off;
-        // The catalogues as they stand now, not merged into the
-        // checkpoint's: a definition deleted since is gone.
-        self.quests
-            .task_tracker_mut()
-            .set_definitions(fresh.quests.task_tracker().definitions());
-        self.quests
-            .sky_tracker_mut()
-            .set_definitions(fresh.quests.sky_tracker().definitions().to_vec());
-        // The game's AAs too.
-        self.game_aas = std::mem::take(&mut fresh.game_aas);
-        // The guides are the caller's and not in the checkpoint at all.
-        self.quests
-            .set_guides(fresh.quests.guide_tracker().guides().to_vec());
 
         // The checkpoint's sums are rebuilt rather than trusted.
         self.settled = FightSums::default();
@@ -1274,7 +1234,6 @@ impl Engine {
     fn apply_utc_offset(&mut self) {
         let zone = self.utc_offset();
         self.lockouts.set_utc_offset(zone);
-        self.quests.task_tracker_mut().set_utc_offset(zone);
     }
 
     /// How far the log's clock runs ahead of this machine's, in seconds, once
@@ -1578,7 +1537,7 @@ impl Engine {
     /// not an event about the game — nothing in the world happened, and every
     /// consumer of `Event` would have to learn to ignore it. It is a fact
     /// about the *client*. It goes out as `Event::ScreenshotTaken`, which is
-    /// how the eqldb collector learns there is a picture to read.
+    /// how a reader learns there is a picture to look at.
     const TOOK_A_SHOT: &'static str = "Taking a screenshot...";
 
     fn note_screenshot(&mut self, entry: &LogEntry) {
@@ -1663,7 +1622,6 @@ mod experience;
 mod loot;
 mod marks;
 mod meters;
-mod quests;
 mod reports;
 
 #[cfg(test)]

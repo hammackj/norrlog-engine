@@ -182,11 +182,10 @@ impl Engine {
             .collect();
 
         // The stored rank is the *client* ladder position, not the rank the
-        // player has. Nothing here reads it back — the table exists for eqdb,
-        // which lines these up against the wiki's per-rank price list, and the
-        // wiki numbers a toggle's ladder the way the client does: ten entries
-        // for five ranks. Storing the real rank would land every observation
-        // on the wrong rung of that ladder.
+        // player has. Nothing here reads it back: it is kept for lining up
+        // against a per-rank price list, which numbers a toggle's ladder the
+        // way the client does, ten entries for five ranks. Storing the real
+        // rank would land every observation on the wrong rung of that ladder.
         let aa = self
             .exp
             .aa_purchases()
@@ -197,16 +196,7 @@ impl Engine {
         (kills, encs, levels, aa)
     }
 
-    /// AAs as the game's own data describes them (every rank, past where
-    /// `/alt list` stops), for [`Engine::aa_report`] to fold in by name.
-    /// Not read from the log, so set at any time.
-    pub fn set_game_aas(&mut self, aas: Vec<norrlog_core::aa::KnownAa>) {
-        self.game_aas = aas;
-    }
-
-    /// The AA catalogue from `/alt list`, with the game's own AA data set by
-    /// [`Engine::set_game_aas`] folded in, matched against what has been
-    /// bought.
+    /// The AA catalogue from `/alt list`, matched against what has been bought.
     pub fn aa_report(&self) -> AaReport {
         let owned: std::collections::HashMap<String, (u32, u32)> = self
             .exp
@@ -216,10 +206,23 @@ impl Engine {
             // way — a toggle's rank 5 sits at position 10 in the dump.
             .map(|p| (p.ability.to_lowercase(), (p.client_rank, p.spent)))
             .collect();
-        self.aa.report(&owned, &self.game_aas)
+        self.aa.report(&owned)
     }
 
     /// Private conversations, threaded by correspondent.
+    /// Everything the log shows dying at or after `since`, in your fights,
+    /// as [`norrlog_core::achievements::kill_key`]s.
+    pub fn killed_since(&self, since: i64) -> std::collections::HashSet<String> {
+        self.encounters
+            .iter()
+            .chain(self.tracker.current())
+            .filter(|e| e.end >= since)
+            .flat_map(|e| &e.deaths)
+            .filter(|d| d.timestamp >= since)
+            .map(|d| norrlog_core::achievements::kill_key(&d.victim))
+            .collect()
+    }
+
     pub fn tell_report(&self) -> TellReport {
         self.tells.report()
     }

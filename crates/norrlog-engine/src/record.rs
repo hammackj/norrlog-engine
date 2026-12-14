@@ -43,9 +43,9 @@ use serde::Serialize;
 
 /// The game tag the record's rows are keyed and reported on.
 ///
-/// Not [`Game::slug`], which is `everquest-legends`. eqldb has said `eql`
-/// since before the slug existed and every Legends row already filed says
-/// `eql`, so Legends keeps it. The record was Legends-only until live
+/// Not [`Game::slug`], which is `everquest-legends`. The record has said
+/// `eql` since before the slug existed and every Legends row already filed
+/// says `eql`, so Legends keeps it. The record was Legends-only until live
 /// EverQuest was folded in, and every row was tagged `eql` whatever game it
 /// came from; live EverQuest is `eq` now, and a log whose game is unknown is
 /// `unknown`, never one of the two. See `Store::retag_live_record`.

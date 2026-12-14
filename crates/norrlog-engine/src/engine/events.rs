@@ -51,7 +51,6 @@ impl Engine {
         };
         // Quest text arrives as ordinary say-channel chat; other
         // channels are player conversation and would only be noise.
-        // Tasks and Sky quests read the same lines through `quests`.
         if channel.eq_ignore_ascii_case("say") || channel.eq_ignore_ascii_case("says") {
             if speaker.is_you() {
                 self.npcs.on_your_say(entry.timestamp, message);
@@ -251,8 +250,8 @@ impl Engine {
             let paid = self.xp_unclaimed.take().is_some_and(|at| {
                 (0..=norrlog_core::feed::PAID_WITHIN).contains(&(entry.timestamp - at))
             });
-            // Tasks and Sky quests take the same verdict through
-            // `quests`, which reads it from the context.
+            // The record's collectors take the same verdict from the
+            // context.
             self.paid_death = paid;
             let fought_it = paid
                 || self

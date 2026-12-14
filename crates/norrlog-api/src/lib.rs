@@ -11,9 +11,8 @@
 //! that said only "something changed" — which was fine for that renderer and
 //! would have meant every Rust client re-declaring the same structs by hand.
 //!
-//! Started with what the eqldb collector needs (see the *Daemon / collector
-//! boundary* wiki page). The parser's own endpoints move onto types here as
-//! each tab is ported; the untyped ones keep working meanwhile.
+//! The parser's own endpoints move onto types here as each tab is ported;
+//! the untyped ones keep working meanwhile.
 
 pub mod pidfile;
 
@@ -85,11 +84,11 @@ pub struct Hello {
     #[serde(default)]
     pub clock_offset: Option<i64>,
     /// Where the followed character is, as a place name: the zone with any
-    /// instance mode or tier parsed off, which is how eqldb names zones.
+    /// instance mode or tier parsed off.
     /// `None` before the log has said, and from daemons older than the field.
     #[serde(default)]
     pub zone: Option<String>,
-    /// The game-specific parts this game has (`sky`, `lockouts`, `motes`),
+    /// The game-specific parts this game has (`lockouts`, `motes`, ...),
     /// from [`norrlog_core::profile`]; an app hides the rest. `None` from a
     /// daemon older than the field, which an app reads as all of them, as
     /// every log was read as Legends then.
@@ -101,12 +100,6 @@ pub struct Hello {
     /// waits for the parse.
     #[serde(default)]
     pub parsing: Option<ParseProgress>,
-    /// The daemon carries an optional extension that serves `/api/collect`
-    /// (its types are the extension's own, not part of this crate).
-    /// `false` from daemons without one, and from those older than the
-    /// field.
-    #[serde(default)]
-    pub collect: bool,
 }
 
 /// Bytes of the log the initial parse has read, of how many.
@@ -173,9 +166,6 @@ pub enum Event {
     ZoneChanged { zone: Option<String>, raw: String },
     /// An inventory dump was folded in, so `/api/bags` has changed.
     BagsChanged,
-    /// `/api/collect` has changed: at most once a second. Only from a
-    /// daemon with the extension that serves it (see [`Hello::collect`]).
-    CollectChanged,
     /// This stream fell behind and `count` events were dropped before it
     /// could be sent them. Whatever a client keeps from events may be
     /// missing some: read it again from the API.
@@ -646,9 +636,6 @@ pub use norrlog_core::encounter::{
 
 /// `GET /api/procs`: how often each proc fired, per minute of combat.
 pub use norrlog_core::procs::{ProcKind, ProcReport, ProcRow};
-pub use norrlog_core::task::{
-    Achievement, DialogueLine, StepCompletion, TaskDef, TaskRecord, TaskReport, TaskStepDef,
-};
 
 // ---------------------------------------------------------------------------
 // Two parts of the snapshot (`/ws`, `GET /api/snapshot`) that the Character
@@ -985,67 +972,19 @@ pub struct LootTally {
 }
 
 // ---------------------------------------------------------------------------
-// `GET /api/item?name=…`: an item's hover card. eqdb's answer and the copy
-// bundled in the daemon ride together, and a card prefers eqdb field by
-// field. Read leniently, as the spell card is: eqdb's reply is passed
-// through untouched.
+// `GET /api/item?name=…`: an item's hover card, from the copy bundled in the
+// daemon.
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ItemLookup {
     /// The name asked about, graded `+N` folded off.
     #[serde(default)]
     pub name: String,
-    /// `eqdb`, `bundled` or `unknown` (no card).
+    /// `bundled` or `unknown` (no card).
     #[serde(default)]
     pub source: String,
-    /// The eqdb origin the daemon is set to use; absent when the lookup is off.
-    #[serde(default)]
-    pub base: Option<String>,
-    #[serde(default)]
-    pub eqdb: Option<EqdbItemPage>,
     #[serde(default)]
     pub wiki: Option<WikiItem>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct EqdbItemPage {
-    #[serde(default)]
-    pub matches: Vec<EqdbItem>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct EqdbItem {
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub icon: Option<SpriteIcon>,
-    #[serde(default)]
-    pub stats: Option<EqdbItemStats>,
-    /// Lists whose entries name an npc, a merchant or an item depending on
-    /// the list; kept loose and read by [`EqdbItem::named`].
-    #[serde(default)]
-    pub sources: Vec<serde_json::Value>,
-    #[serde(default)]
-    pub vendors: Vec<serde_json::Value>,
-    #[serde(default)]
-    pub rewarded_by: Vec<serde_json::Value>,
-    #[serde(default)]
-    pub used_in: Vec<serde_json::Value>,
-}
-
-impl EqdbItem {
-    /// What an entry in one of the lists is called: the npc for a drop, the
-    /// merchant for a vendor, the name for a quest or recipe.
-    pub fn named(v: &serde_json::Value) -> String {
-        for k in ["npc", "merchant", "name"] {
-            if let Some(s) = v.get(k).and_then(|s| s.as_str()) {
-                return s.to_string();
-            }
-        }
-        v.as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| v.to_string())
-    }
 }
 
 /// One cell of an icon sheet, served by `/api/item-icon?path=…`.
@@ -1061,13 +1000,6 @@ pub struct SpriteIcon {
 
 fn icon_cell() -> u32 {
     40
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct EqdbItemStats {
-    /// Stat name to value, in the site's order.
-    #[serde(default)]
-    pub stats: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The copy bundled in the daemon (`/api/wiki` holds them all).
@@ -1089,69 +1021,17 @@ pub struct WikiItem {
 pub use norrlog_core::class::{Class, CLASS_CANNOT_CAST};
 
 // ---------------------------------------------------------------------------
-// `GET /api/spell?name=…`: a spell's hover card. Read leniently: eqdb's reply
-// is passed through by the daemon, so every field it might leave out is
-// defaulted rather than failing the whole card.
+// `GET /api/spell?name=…`: a spell's hover card, from the spell file.
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SpellLookup {
     #[serde(default)]
     pub name: String,
-    /// `eqdb`, `local` (the spell file only) or `unknown` (no card).
+    /// `local` (the spell file) or `unknown` (no card).
     #[serde(default)]
     pub source: String,
     #[serde(default)]
-    pub eqdb: Option<EqdbSpell>,
-    #[serde(default)]
     pub local: Option<LocalSpell>,
-}
-
-/// eqdb's spell, or a page of name matches when it was asked by name.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct EqdbSpell {
-    #[serde(default)]
-    pub id: Option<u64>,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub mana: u64,
-    #[serde(default)]
-    pub endurance: u64,
-    #[serde(default)]
-    pub cast_time: Option<SpellTime>,
-    #[serde(default)]
-    pub recast: Option<SpellTime>,
-    #[serde(default)]
-    pub duration: Option<SpellTime>,
-    #[serde(default)]
-    pub classes: Vec<SpellClass>,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub matches: Vec<EqdbSpell>,
-}
-
-impl EqdbSpell {
-    /// The spell itself, or the first match when this is a page of them.
-    pub fn resolved(&self) -> Option<&EqdbSpell> {
-        if self.id.is_some() {
-            Some(self)
-        } else {
-            self.matches.first()
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SpellTime {
-    #[serde(default)]
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SpellClass {
-    pub class: String,
-    pub level: u32,
 }
 
 /// What the daemon's own spell file says.
@@ -1657,109 +1537,6 @@ pub struct ForagedItem {
     pub times: u64,
 }
 
-// ---------------------------------------------------------------------------
-// Sky: `GET /api/sky[?refresh=1]` is core's `SkyReport` with the item site's
-// account of the same quests merged in under `site`. `GET /api/item-brief`
-// answers the icons and links a row needs.
-
-pub use norrlog_core::skyquest::{
-    BossKills, GiverLine, IslandProgress, SkyItemProgress, SkyQuestProgress, SkyReport,
-};
-
-/// The `/api/sky` reply: the report, and the site beside it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SkyReply {
-    #[serde(flatten)]
-    pub report: SkyReport,
-    #[serde(default)]
-    pub site: Option<SkySite>,
-}
-
-/// The item site's record of the Plane of Sky, or why there is none.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SkySite {
-    #[serde(default)]
-    pub ok: bool,
-    /// Lookups are switched off.
-    #[serde(default)]
-    pub off: bool,
-    #[serde(default)]
-    pub error: Option<String>,
-    /// The site's origin, which item links are built from.
-    #[serde(default)]
-    pub base: String,
-    #[serde(default)]
-    pub age_seconds: i64,
-    /// Our quest names the site has no record of.
-    #[serde(default)]
-    pub missing: Vec<String>,
-    #[serde(default)]
-    pub quests: std::collections::HashMap<String, SiteQuest>,
-    #[serde(default)]
-    pub drops: std::collections::HashMap<String, SiteDrop>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SiteQuest {
-    #[serde(default)]
-    pub draft: bool,
-    #[serde(default)]
-    pub verified: bool,
-    #[serde(default)]
-    pub disagrees: Vec<String>,
-    #[serde(default)]
-    pub start: Option<String>,
-    #[serde(default)]
-    pub contributors: Option<u64>,
-    #[serde(default)]
-    pub dialogue: Option<Vec<SiteLine>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SiteLine {
-    #[serde(default)]
-    pub speaker: String,
-    #[serde(default)]
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SiteDrop {
-    #[serde(default)]
-    pub looted: Option<u64>,
-    #[serde(default)]
-    pub sources: Vec<SiteDropSource>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SiteDropSource {
-    pub npc: String,
-    #[serde(default)]
-    pub island: Option<String>,
-    #[serde(default)]
-    pub looted: Option<u64>,
-}
-
-/// `GET /api/item-brief?names=a|b`: per name, an icon cell, the slug and
-/// whether the site has a page.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ItemBriefReply {
-    #[serde(default)]
-    pub base: String,
-    #[serde(default)]
-    pub items: std::collections::HashMap<String, ItemBrief>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ItemBrief {
-    #[serde(default)]
-    pub icon: Option<SpriteIcon>,
-    #[serde(default)]
-    pub on_site: bool,
-    #[serde(default)]
-    pub slug: String,
-}
-
 // Tells: `GET /api/tells`, core's report.
 pub use norrlog_core::tells::{Conversation, TellMessage, TellReport};
 
@@ -1850,16 +1627,6 @@ pub struct SearchReply {
 
 /// The achievements dump's types, for `GET /api/achievements`.
 pub use norrlog_core::achievements;
-pub use norrlog_core::questline::{LineState, Make, Need, QuestlineReport, Ready};
-
-/// `GET /api/questlines`: the quest lines there are, and one of them
-/// evaluated against the log and the bags.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct QuestlineReply {
-    /// Id and name of each.
-    pub questlines: Vec<(String, String)>,
-    pub report: norrlog_core::questline::QuestlineReport,
-}
 
 /// `GET /api/achievements`: this character's achievements dump, with the
 /// named kills the log shows since it was written.
@@ -1872,20 +1639,4 @@ pub struct AchievementsReply {
     /// Objectives the dump has open that the log shows killed since.
     pub killed_since: usize,
     pub categories: Vec<norrlog_core::achievements::Category>,
-}
-
-/// `POST /api/questlines/tick`: tick a line by hand, or take the tick off.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct QuestlineTick {
-    pub line: String,
-    pub on: bool,
-}
-
-/// `GET /api/questlines/here`: what the quest lines still want from the zone
-/// you are in (or `?zone=`), for the overlay's "Quest items here".
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct QuestlineHere {
-    /// The place, as the client named it; `None` before the log says.
-    pub zone: Option<String>,
-    pub items: Vec<Need>,
 }

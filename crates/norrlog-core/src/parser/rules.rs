@@ -135,9 +135,8 @@ pub(super) enum RuleId {
 ///
 /// Complete against 454 consider lines in a 151 MB log — every one matches
 /// one of these eight. A ninth added by a patch does not corrupt anything: the
-/// line stays [`Event::Unknown`], which is exactly what `eqldb-logscan
-/// --census` exists to surface, rather than being parsed into a creature
-/// called "A".
+/// line stays [`Event::Unknown`], where a census of unknown lines surfaces
+/// it, rather than being parsed into a creature called "A".
 pub(super) const ATTITUDES: &str = "scowls at you, ready to attack\
     |regards you indifferently\
     |glowers at you dubiously\

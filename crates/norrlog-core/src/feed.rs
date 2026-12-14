@@ -1,10 +1,8 @@
 //! Subscribing to a parsed log.
 //!
-//! Two programs read the same logs for different reasons. `norrlogd` wants
-//! a live picture — encounters, alerts, what is happening now. eqldb wants a
-//! record — what has been seen, ever, so a site can be built from it. Until
-//! now that was one dispatch inside the daemon and a handful of Python
-//! scripts re-parsing the same text somewhere else, which meant a rule
+//! A log is read for different reasons at once: a live picture —
+//! encounters, alerts, what is happening now — and a record — what has been
+//! seen, ever. Each used to re-parse the same text, which meant a rule
 //! existed twice and only one copy got fixed.
 //!
 //! A [`Feed`] parses a log once and hands every entry to each [`Observer`] in
@@ -60,9 +58,9 @@ pub struct Context<'a> {
     pub gap: Option<i64>,
     /// The fight open right now, as it stood *before* this entry.
     ///
-    /// Four collectors need the same question answered — drops, the
-    /// bestiary, the Sky chain and the task list all ask whether a death
-    /// counts as yours — and the answer is not in the death line. The game
+    /// Collectors need the same question answered — drops and the bestiary
+    /// both ask whether a death counts as yours — and the answer is not in
+    /// the death line. The game
     /// credits the final hit to whoever landed it, which for a charming class
     /// is routinely your own charmed pet:
     ///
@@ -502,8 +500,8 @@ mod paid_tests {
     /// A kill the game paid you for is yours, though you never hit it.
     ///
     /// The daemon has credited these since Dorrak's mercenary finished 13 of
-    /// 29 spurbones; the shared context did not, so tasks and Sky quests in
-    /// the feed disagreed with the daemon. Each experience line pays one
+    /// 29 spurbones; the shared context did not, so the feed's collectors
+    /// disagreed with the daemon. Each experience line pays one
     /// death, and only one within a second of it.
     #[test]
     fn experience_just_before_a_death_credits_it_once() {

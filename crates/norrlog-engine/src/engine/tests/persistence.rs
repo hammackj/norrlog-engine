@@ -2,24 +2,6 @@
 
 use super::*;
 
-#[test]
-fn a_tick_keeps_other_characters_and_an_unreadable_file_is_left_alone() {
-    let d = settings_dir("ticks");
-    let p = d.join("questline-ticks.json");
-    std::fs::write(&p, r#"{"orrin": ["prize/one"]}"#).unwrap();
-    let e = engine().with_settings_dir(Some(d.clone()));
-    e.set_questline_tick("prize/two", true).unwrap();
-    let all: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-    assert_eq!(all["orrin"], serde_json::json!(["prize/one"]));
-    assert_eq!(all["tharn"], serde_json::json!(["prize/two"]));
-
-    std::fs::write(&p, "{ not json").unwrap();
-    assert!(e.set_questline_tick("prize/three", true).is_err());
-    assert_eq!(std::fs::read_to_string(&p).unwrap(), "{ not json");
-    std::fs::remove_dir_all(&d).unwrap();
-}
-
 /// Two engines open on one settings directory each saved their own copy of
 /// a whole catalogue, so the second save discarded the first's edit.
 #[test]
@@ -32,15 +14,6 @@ fn two_engines_on_one_settings_directory_keep_each_others_edits() {
         owner: None,
         merc_type: None,
     };
-    let task = |name: &str| TaskDef {
-        name: name.into(),
-        steps: Vec::new(),
-    };
-    let sky = |name: &str| {
-        let mut q = norrlog_core::skyquest::seed_quests().remove(0);
-        q.name = name.into();
-        q
-    };
     use norrlog_core::class::Class;
     a.set_buff_mark("Shield of Words", Some(BuffMark::Aura))
         .unwrap();
@@ -50,10 +23,6 @@ fn two_engines_on_one_settings_directory_keep_each_others_edits() {
     b.set_actor_mark("Mirela", Some(player())).unwrap();
     a.set_actor_class("Orrin", Some(Class::Cleric)).unwrap();
     b.set_actor_class("Mirela", Some(Class::Wizard)).unwrap();
-    a.define_task(task("Gnoll Cull")).unwrap();
-    b.define_task(task("Orc Cull")).unwrap();
-    a.define_sky_quest(sky("Garrow's Errand")).unwrap();
-    b.define_sky_quest(sky("Brennagh's Errand")).unwrap();
     assert!(a.set_class_module("Rogue", false).unwrap());
     assert!(b.set_class_module("Bard", false).unwrap());
 
@@ -64,21 +33,6 @@ fn two_engines_on_one_settings_directory_keep_each_others_edits() {
         assert_eq!(actors, ["mirela", "orrin"], "{who}");
         assert_eq!(e.actor_classes.get("orrin"), Some(&Class::Cleric), "{who}");
         assert_eq!(e.actor_classes.get("mirela"), Some(&Class::Wizard), "{who}");
-        let tasks: Vec<String> = e
-            .quests
-            .task_tracker()
-            .definitions()
-            .into_iter()
-            .map(|t| t.name)
-            .collect();
-        assert!(tasks.contains(&"Gnoll Cull".to_string()), "{who}");
-        assert!(tasks.contains(&"Orc Cull".to_string()), "{who}");
-        let quests = e.quests.sky_tracker().definitions();
-        assert!(quests.iter().any(|q| q.name == "Garrow's Errand"), "{who}");
-        assert!(
-            quests.iter().any(|q| q.name == "Brennagh's Errand"),
-            "{who}"
-        );
         assert!(e.class_modules_off.contains("Rogue"), "{who}");
         assert!(e.class_modules_off.contains("Bard"), "{who}");
     };
@@ -87,63 +41,6 @@ fn two_engines_on_one_settings_directory_keep_each_others_edits() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
-/// Run by [`processes_ticking_for_different_characters_keep_each_others`]
-/// in a process of its own: ticks lines for one character.
-#[test]
-#[ignore = "a child of another test"]
-fn tick_writer_child() {
-    let (Ok(dir), Ok(who)) = (
-        std::env::var("NORRLOG_TEST_TICK_DIR"),
-        std::env::var("NORRLOG_TEST_TICK_WHO"),
-    ) else {
-        return;
-    };
-    let e = Engine::new(who, SpellDb::empty()).with_settings_dir(Some(dir.into()));
-    for i in 0..TICKS_EACH {
-        e.set_questline_tick(&format!("line/{i}"), true).unwrap();
-    }
-}
-
-const TICKS_EACH: usize = 25;
-
-/// Engines in separate processes share `questline-ticks.json`: an update
-/// from one must not be lost to another's read-modify-write.
-#[test]
-fn processes_ticking_for_different_characters_keep_each_others() {
-    let d = settings_dir("tick-procs");
-    let who = ["Tharn", "Orrin", "Brennagh", "Mirela"];
-    let children: Vec<_> = who
-        .iter()
-        .map(|w| {
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "engine::tests::persistence::tick_writer_child",
-                    "--ignored",
-                    "--test-threads=1",
-                ])
-                .env("NORRLOG_TEST_TICK_DIR", &d)
-                .env("NORRLOG_TEST_TICK_WHO", w)
-                .stdout(std::process::Stdio::null())
-                .spawn()
-                .unwrap()
-        })
-        .collect();
-    for mut c in children {
-        assert!(c.wait().unwrap().success());
-    }
-    let all: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
-        serde_json::from_str(&std::fs::read_to_string(d.join("questline-ticks.json")).unwrap())
-            .unwrap();
-    for w in who {
-        let n = all.get(&w.to_lowercase()).map_or(0, |t| t.len());
-        assert_eq!(n, TICKS_EACH, "{w}'s ticks");
-    }
-    std::fs::remove_dir_all(&d).unwrap();
-}
-
-/// A settings file that could not be read was taken for an empty one, and
-/// the next edit saved over it with only that edit.
 #[test]
 fn a_malformed_settings_file_is_reported_and_not_saved_over() {
     let d = settings_dir("malformed");
@@ -178,11 +75,11 @@ fn an_unreadable_settings_file_is_reported_and_not_saved_over() {
     use std::os::unix::fs::PermissionsExt as _;
     let d = settings_dir("unreadable");
     let marks = d.join("actor-marks.json");
-    let tasks = d.join("tasks.json");
+    let buffs = d.join("buff-marks.json");
     let held = r#"{"orrin": {"role": "player"}}"#;
     std::fs::write(&marks, held).unwrap();
-    std::fs::write(&tasks, "[]").unwrap();
-    for p in [&marks, &tasks] {
+    std::fs::write(&buffs, "{}").unwrap();
+    for p in [&marks, &buffs] {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
     }
     if std::fs::read(&marks).is_ok() {
@@ -192,7 +89,7 @@ fn an_unreadable_settings_file_is_reported_and_not_saved_over() {
     }
     let mut e = engine().with_settings_dir(Some(d.clone()));
     let named: Vec<String> = e.settings_errors().into_iter().map(|(n, _)| n).collect();
-    assert_eq!(named, ["actor-marks.json", "tasks.json"]);
+    assert_eq!(named, ["actor-marks.json", "buff-marks.json"]);
 
     let player = ActorMark {
         role: norrlog_core::roster::Role::Player,
@@ -201,16 +98,13 @@ fn an_unreadable_settings_file_is_reported_and_not_saved_over() {
     };
     assert!(e.set_actor_mark("Mirela", Some(player)).is_err());
     assert!(e
-        .define_task(TaskDef {
-            name: "Gnoll Cull".into(),
-            steps: Vec::new(),
-        })
+        .set_buff_mark("Spirit of Wolf", Some(BuffMark::Permanent))
         .is_err());
-    for p in [&marks, &tasks] {
+    for p in [&marks, &buffs] {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     assert_eq!(std::fs::read_to_string(&marks).unwrap(), held);
-    assert_eq!(std::fs::read_to_string(&tasks).unwrap(), "[]");
+    assert_eq!(std::fs::read_to_string(&buffs).unwrap(), "{}");
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -316,21 +210,7 @@ fn a_checkpoint_cannot_undo_a_settings_edit() {
         }),
     )
     .unwrap();
-    let step = |what: &str| norrlog_core::task::TaskStepDef {
-        description: format!("Slay {what}"),
-        kill_target: Some(what.to_string()),
-    };
-    e.define_task(TaskDef {
-        name: "Gnoll Cull".into(),
-        steps: vec![step("a gnoll pup")],
-    })
-    .unwrap();
     let checkpoint = round_trip(&e);
-    e.define_task(TaskDef {
-        name: "Gnoll Cull".into(),
-        steps: vec![step("a gnoll scout")],
-    })
-    .unwrap();
 
     // After the checkpoint: one mark changed, one cleared, the actor
     // mark taken back.
@@ -351,85 +231,6 @@ fn a_checkpoint_cannot_undo_a_settings_edit() {
     );
     assert_eq!(marks.len(), 1);
     assert!(resumed.actor_marks().is_empty());
-    let cull = resumed
-        .quests
-        .task_tracker()
-        .definitions()
-        .into_iter()
-        .find(|d| d.name == "Gnoll Cull")
-        .unwrap();
-    assert_eq!(cull.steps[0].kill_target.as_deref(), Some("a gnoll scout"));
-    std::fs::remove_dir_all(&d).unwrap();
-}
-
-/// A task or Sky definition deleted after a checkpoint came back when the
-/// checkpoint was adopted: restoring only ever added and replaced.
-#[test]
-fn a_deleted_definition_stays_deleted_after_a_restore() {
-    let lines = [
-        "[Tue Jul 28 14:00:00 2026] You have been assigned the task 'Gnoll Cull'.",
-        "[Tue Jul 28 14:00:10 2026] You slash a gnoll pup for 40 points of damage.",
-        "[Tue Jul 28 14:00:11 2026] You have slain a gnoll pup!",
-        "[Tue Jul 28 14:00:12 2026] Your task 'Gnoll Cull' has been updated.",
-    ];
-    let custom_sky = {
-        let mut q = norrlog_core::skyquest::seed_quests().remove(0);
-        q.name = "Garrow's Errand".into();
-        q
-    };
-    let d = settings_dir("deleted-defs");
-    let mut e = engine().with_settings_dir(Some(d.clone()));
-    e.define_task(TaskDef {
-        name: "Gnoll Cull".into(),
-        steps: vec![norrlog_core::task::TaskStepDef {
-            description: "Slay a gnoll pup".into(),
-            kill_target: Some("a gnoll pup".into()),
-        }],
-    })
-    .unwrap();
-    e.define_sky_quest(custom_sky.clone()).unwrap();
-    feed(&mut e, &lines);
-    assert_eq!(
-        e.task_report().tasks[0].step_states(),
-        vec![true],
-        "the test needs a placed step"
-    );
-    let json = serde_json::to_string(&e).unwrap();
-
-    let seed_tasks = serde_json::to_string(&norrlog_core::task::seed_definitions()).unwrap();
-    let seed_sky = serde_json::to_string(&norrlog_core::skyquest::seed_quests()).unwrap();
-    // The custom definitions deleted from the files; then both emptied.
-    for (tasks, sky) in [(seed_tasks.as_str(), seed_sky.as_str()), ("[]", "[]")] {
-        std::fs::write(d.join("tasks.json"), tasks).unwrap();
-        std::fs::write(d.join("sky-quests.json"), sky).unwrap();
-
-        let mut reparsed = engine().with_settings_dir(Some(d.clone()));
-        feed(&mut reparsed, &lines);
-        let mut resumed = engine().with_settings_dir(Some(d.clone()));
-        resumed.adopt(serde_json::from_str(&json).unwrap());
-
-        let report = |e: &Engine| {
-            let mut t = serde_json::to_value(e.task_report()).unwrap();
-            // Dialogue and achievements are not in question here; tasks and
-            // definitions are compared whole.
-            t["achievements"] = serde_json::Value::Null;
-            (t, serde_json::to_value(e.sky_report()).unwrap())
-        };
-        assert_eq!(
-            report(&resumed),
-            report(&reparsed),
-            "restored as a full reparse reads, with {tasks}"
-        );
-        assert!(!resumed
-            .quests
-            .sky_tracker()
-            .definitions()
-            .iter()
-            .any(|q| q.name == custom_sky.name));
-        let cull = &resumed.task_report().tasks[0];
-        assert!(cull.steps.is_empty());
-        assert_eq!(cull.completions.len(), 1, "what was seen is kept");
-    }
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -513,15 +314,6 @@ fn an_edit_that_failed_to_save_is_saved_with_the_next_one() {
         owner: None,
         merc_type: None,
     };
-    let task = |name: &str| TaskDef {
-        name: name.into(),
-        steps: Vec::new(),
-    };
-    let sky = |name: &str| {
-        let mut q = norrlog_core::skyquest::seed_quests().remove(0);
-        q.name = name.into();
-        q
-    };
     let mut e = engine().with_settings_dir(Some(d.clone()));
     // Saved while the files were good: these are taken back below.
     e.set_buff_mark("Gone", Some(BuffMark::Aura)).unwrap();
@@ -534,8 +326,6 @@ fn an_edit_that_failed_to_save_is_saved_with_the_next_one() {
         "actor-marks.json",
         "actor-classes.json",
         "class-modules.json",
-        "tasks.json",
-        "sky-quests.json",
     ];
     for f in files {
         std::fs::write(d.join(f), "{ not json").unwrap();
@@ -549,8 +339,6 @@ fn an_edit_that_failed_to_save_is_saved_with_the_next_one() {
     assert!(e.set_actor_class("First", Some(Class::Cleric)).is_err());
     assert!(e.set_class_module("Rogue", true).is_err());
     assert!(e.set_class_module("Bard", false).is_err());
-    assert!(e.define_task(task("First Cull")).is_err());
-    assert!(e.define_sky_quest(sky("First Errand")).is_err());
 
     // Repaired: the files as another engine left them, with an edit of its
     // own, and still holding what this one took back.
@@ -573,14 +361,6 @@ fn an_edit_that_failed_to_save_is_saved_with_the_next_one() {
         "class-modules.json",
         serde_json::json!({"off": ["Rogue", "Monk"]}),
     );
-    write(
-        "tasks.json",
-        serde_json::to_value([task("Their Cull")]).unwrap(),
-    );
-    write(
-        "sky-quests.json",
-        serde_json::to_value([sky("Their Errand")]).unwrap(),
-    );
 
     // An unrelated edit of each file, which saves.
     e.set_buff_mark("Second", Some(BuffMark::Permanent))
@@ -588,8 +368,6 @@ fn an_edit_that_failed_to_save_is_saved_with_the_next_one() {
     e.set_actor_mark("Second", Some(player())).unwrap();
     e.set_actor_class("Second", Some(Class::Rogue)).unwrap();
     assert!(e.set_class_module("Shaman", false).unwrap());
-    e.define_task(task("Second Cull")).unwrap();
-    e.define_sky_quest(sky("Second Errand")).unwrap();
 
     let check = |e: &Engine, who: &str| {
         let marks: Vec<String> = e.buff_marks().into_iter().map(|(n, _)| n).collect();
@@ -612,26 +390,6 @@ fn an_edit_that_failed_to_save_is_saved_with_the_next_one() {
         );
         let off: Vec<&str> = e.class_modules_off.iter().map(|s| s.as_str()).collect();
         assert_eq!(off, ["Bard", "Monk", "Shaman"], "{who}");
-        let tasks: Vec<String> = e
-            .quests
-            .task_tracker()
-            .definitions()
-            .into_iter()
-            .map(|t| t.name)
-            .collect();
-        assert_eq!(tasks, ["First Cull", "Second Cull", "Their Cull"], "{who}");
-        let quests: Vec<&str> = e
-            .quests
-            .sky_tracker()
-            .definitions()
-            .iter()
-            .map(|q| q.name.as_str())
-            .collect();
-        assert_eq!(
-            quests,
-            ["Their Errand", "First Errand", "Second Errand"],
-            "{who}"
-        );
     };
     check(&e, "the engine that edited");
     check(&engine().with_settings_dir(Some(d.clone())), "reloaded");
@@ -646,14 +404,12 @@ fn settings_state(e: &Engine) -> serde_json::Value {
         "actor_marks": e.actor_marks(),
         "actor_classes": e.actor_classes,
         "class_modules": e.class_modules(),
-        "tasks": e.quests.task_tracker().definitions(),
-        "sky_quests": e.quests.sky_tracker().definitions(),
         "settings_errors": e.settings_errors(),
     })
 }
 
 /// An engine moved to another settings directory kept the first one's
-/// marks, classes, modules and definitions wherever the second had no file
+/// marks, classes and modules wherever the second had no file
 /// of its own, its errors, and its unsaved edits.
 #[test]
 fn an_engine_moved_to_another_settings_directory_is_a_fresh_one_there() {
@@ -670,14 +426,6 @@ fn an_engine_moved_to_another_settings_directory_is_a_fresh_one_there() {
     e.set_actor_mark("Orrin", Some(player())).unwrap();
     e.set_actor_class("Orrin", Some(Class::Cleric)).unwrap();
     assert!(e.set_class_module("Rogue", false).unwrap());
-    e.define_task(TaskDef {
-        name: "Gnoll Cull".into(),
-        steps: Vec::new(),
-    })
-    .unwrap();
-    let mut q = norrlog_core::skyquest::seed_quests().remove(0);
-    q.name = "Garrow's Errand".into();
-    e.define_sky_quest(q).unwrap();
     // Errors in the first directory, read by moving to it again.
     std::fs::write(a.join("buff-marks.json"), "{ not json").unwrap();
     std::fs::write(a.join("actor-marks.json"), "{ not json").unwrap();
@@ -692,7 +440,6 @@ fn an_engine_moved_to_another_settings_directory_is_a_fresh_one_there() {
         r#"{"mirela": {"role": "player"}}"#,
     )
     .unwrap();
-    std::fs::write(full.join("tasks.json"), "[]").unwrap();
     std::fs::write(full.join("class-modules.json"), "{ not json").unwrap();
     for (to, what) in [(&empty, "an empty directory"), (&full, "one with files")] {
         // An edit waiting to be saved in the first directory.

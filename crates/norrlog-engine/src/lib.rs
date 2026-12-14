@@ -30,7 +30,7 @@
 //!
 //! The game decides the level cap, the classes and how one is told, what an
 //! experience line is worth, what the class panels track and which features
-//! exist (missions, quest lines, Plane of Sky); damage, healing and fights do
+//! exist (missions, lockouts, motes); damage, healing and fights do
 //! not depend on it. [`Engine::new`] is [`Game::Unknown`](norrlog_core::Game),
 //! read with Legends' rules, so pick the game when you know it.
 //!

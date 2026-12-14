@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Quest tracking is gone.** The step guides (`guide`), quest lines
+  (`questline`), Plane of Sky quests (`skyquest`), the task list (`task`)
+  and `QuestCollector` are removed, with their bundled quest data and the
+  `sky` and `questlines` features. Lockouts and the void rewards still read
+  the task lines. `kill_key` moved to `achievements`.
+- **The contribution bundle is gone.** `bundle` and `preview`, the export
+  for eqldb, are removed: eqldb and eqdb are being retired.
+- **Nothing is taken from outside the log for AAs.** `Engine::set_aa_recasts`
+  (fed from eqdb) and `Engine::set_game_aas` with `aa::KnownAa` (fed by the
+  packet collector) are removed; AA recasts are learnt in play and the AA
+  report is the `/alt list` dump's.
+- **`Profile::item_site`, `Hello::collect` and `Event::CollectChanged` are
+  removed**, and the item and spell cards' eqdb parts with them: an item
+  card is the bundled copy, a spell card the spell file.
+
 - **A turn-in's offer and hand-in counts are reported.** The faction
   report looked them up under the game's spelling ("Crusader Vellin")
   while they were counted under the folded one ("crusader vellin"), so

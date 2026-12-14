@@ -1,7 +1,7 @@
 # norrlog-engine
 
 Reads EverQuest and EverQuest Legends log files (`eqlog_<Name>_<server>.txt`)
-into fights, damage and healing meters, experience, loot, buffs, tasks,
+into fights, damage and healing meters, experience, loot, buffs,
 lockouts and more. It is the engine behind [Norrlog](https://github.com/hammackj/norrlog),
 published separately so other programs reading the same logs get the same
 answers.
@@ -37,7 +37,7 @@ What the game decides, and so what a wrong or unknown `Game` gets wrong:
 the level cap and the levels experience is counted against, which classes
 exist and how a class is told, what an experience line is worth, which buffs
 and abilities the class panels track, and which features exist at all
-(missions, quest lines, Plane of Sky). Damage, healing and fights are the
+(missions, lockouts, motes). Damage, healing and fights are the
 same in both. `Engine::new` is the same as `Game::Unknown`, which uses
 Legends' rules: pick the game when you know it.
 
@@ -52,15 +52,14 @@ named, buffs get durations and the class guesses that rest on them work:
 
 ## Settings
 
-Hand-made settings (buff marks, actor classes, class modules, task and
-sky-quest definitions) are read from and saved to the directory given to
+Hand-made settings (buff marks, actor classes, class modules) are read
+from and saved to the directory given to
 `Engine::with_settings_dir`. Without one the engine keeps them in memory
 only. Nothing is read from the environment.
 
 ## Bundled data
 
-The quest guides, the Plane of Sky catalogue and the class modules are
-compiled in. [ASSETS.md](ASSETS.md) says where each comes from and on
+The class modules and the list of tradeskill tools are compiled in. [ASSETS.md](ASSETS.md) says where each comes from and on
 what basis it is shipped.
 
 ## Stability

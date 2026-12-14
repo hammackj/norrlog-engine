@@ -32,15 +32,10 @@ pub struct Profile {
     /// a character holds starts there. `None` in EverQuest, where there is no
     /// such thing and a level nothing has stated is unknown.
     pub unplayed_level: Option<u32>,
-    /// The Plane of Sky quest tracker (Sky tab, the Dashboard's Sky bars).
-    pub sky: bool,
     /// Weekly and daily lockouts, with Void-Touched (the Dashboard's grid).
     pub lockouts: bool,
     /// Motes as loot (the Loot tab's Motes view).
     pub motes: bool,
-    /// The item and quest site that describes this game: eqldb for Legends,
-    /// eqdb for live EverQuest. The daemon asks it unless told otherwise.
-    pub item_site: &'static str,
     /// How many times its spell-file duration a buff on you is kept, once
     /// that time has run out, before it is taken to have gone. `None` where
     /// the spell file's duration is the real one.
@@ -67,10 +62,8 @@ const LEGENDS: Profile = Profile {
     level_cap: 50,
     class_slots: 3,
     unplayed_level: Some(10),
-    sky: true,
     lockouts: true,
     motes: true,
-    item_site: "https://eqldb.hammackj.com",
     buff_overrun: None,
     aa_potions: true,
     missions: false,
@@ -81,10 +74,8 @@ const EVERQUEST: Profile = Profile {
     level_cap: 130,
     class_slots: 1,
     unplayed_level: None,
-    sky: false,
     lockouts: false,
     motes: false,
-    item_site: "https://eqdb.hammackj.com",
     buff_overrun: Some(3),
     aa_potions: false,
     missions: true,
@@ -104,15 +95,10 @@ pub fn profile(game: Game) -> Profile {
 
 impl Profile {
     /// The features this game has, by the names the API and the apps use.
-    /// `questlines` comes from the quest lines themselves: each says which
-    /// games it is for.
     pub fn features(&self) -> Vec<&'static str> {
-        let questlines = !crate::questline::shipped_for(self.game).is_empty();
         [
-            ("sky", self.sky),
             ("lockouts", self.lockouts),
             ("motes", self.motes),
-            ("questlines", questlines),
             ("aa_potions", self.aa_potions),
             ("missions", self.missions),
         ]
@@ -131,18 +117,13 @@ mod tests {
         let p = profile(Game::Unknown);
         assert_eq!(p.game, Game::Unknown);
         assert_eq!((p.level_cap, p.class_slots), (50, 3));
-        assert_eq!(p.features(), ["sky", "lockouts", "motes", "aa_potions"]);
+        assert_eq!(p.features(), ["lockouts", "motes", "aa_potions"]);
     }
 
     #[test]
     fn live_everquest_is_one_class_to_130_with_none_of_legends_features() {
         let p = profile(Game::EverQuest);
         assert_eq!((p.level_cap, p.class_slots), (130, 1));
-        assert_eq!(
-            p.features(),
-            ["questlines", "missions"],
-            "the Artisan's Prize and the rest"
-        );
-        assert_ne!(p.item_site, profile(Game::EverQuestLegends).item_site);
+        assert_eq!(p.features(), ["missions"]);
     }
 }

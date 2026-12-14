@@ -1,4 +1,4 @@
-//! Experience, levels, spell grants, abilities and quest lines.
+//! Experience, levels, spell grants and abilities.
 
 use super::*;
 
@@ -56,51 +56,6 @@ fn memorising_a_spell_is_not_a_grant() {
         &["[Tue Jul 28 15:00:00 2026] You have finished memorizing Gate."],
     );
     assert!(e.grants_to_persist().is_empty());
-}
-
-/// Log lines tick the Artisan's Prize: a combine, a skill-up, a
-/// tradeskill achievement and the Solstice achievement.
-#[test]
-fn the_artisans_prize_ticks_from_the_log() {
-    use norrlog_core::questline::{evaluate, shipped, Extra, LineState};
-    let mut e = engine();
-    feed(
-        &mut e,
-        &[
-            "[Tue Jul 28 14:00:00 2026] You have entered Fungus Grove.",
-            "[Tue Jul 28 14:00:01 2026] You have become better at Baking! (16)",
-            "[Tue Jul 28 14:00:01 2026] You have fashioned the items together to create something new: Celestial Essence.",
-            "[Tue Jul 28 14:00:05 2026] You have completed achievement: Brewing (250)",
-            "[Tue Jul 28 14:00:09 2026] You have completed achievement: Earring of the Solstice",
-            "[Tue Jul 28 14:01:00 2026] You have entered Plane of Disease.",
-            "[Tue Jul 28 14:01:10 2026] You hit Grummus for 500 points of damage.",
-            "[Tue Jul 28 14:01:12 2026] You have slain Grummus!",
-            "[Tue Jul 28 14:02:00 2026] You caught a Nightmare Cichlid!",
-        ],
-    );
-    let ev = e.questline_evidence();
-    assert_eq!(ev.kills.get("grummus"), Some(&1));
-    assert_eq!(ev.got.get("nightmare cichlid"), Some(&1));
-    let all = shipped();
-    let prize = all.iter().find(|q| q.id == "artisans-prize").unwrap();
-    let r = evaluate(prize, all, &e.questline_evidence(), &Extra::default());
-    fn find<'a>(s: &'a [LineState], label: &str) -> Option<&'a LineState> {
-        s.iter().find_map(|l| {
-            (l.label == label)
-                .then_some(l)
-                .or_else(|| find(&l.parts, label))
-        })
-    }
-    assert_eq!(r.skills.get("Baking"), Some(&16));
-    assert_eq!(r.skills.get("Brewing"), Some(&250));
-    assert!(find(&r.parts, "3. Earring of the Solstice").unwrap().done);
-    let skills = find(&r.parts, "7. Skills to 250").unwrap();
-    assert!(find(&skills.parts, "Brewing 250").unwrap().done);
-    assert!(!find(&skills.parts, "Baking 250").unwrap().done);
-    // The essence is counted once, in the first line that wants one
-    // outside the finished earring.
-    let baking = find(&r.parts, "Baking Supplies").unwrap();
-    assert!(!baking.done);
 }
 
 /// The client stamps every line it writes except the body of a long
@@ -522,45 +477,4 @@ fn everquest_has_no_reincarnation() {
         ],
     );
     assert_ne!(e.class_level(Class::ShadowKnight).map(|l| l.level), Some(1));
-}
-
-/// Guide files in the settings folder are read when the engine is given
-/// it: a hand-placed file wins over the site's copy, and one that does not
-/// parse is reported, not fatal.
-#[test]
-fn guides_are_read_from_the_settings_folder() {
-    let dir = std::env::temp_dir().join(format!("norrlog-guides-{}", std::process::id()));
-    let legends = dir.join("guides").join("everquest-legends");
-    std::fs::create_dir_all(legends.join("site")).unwrap();
-    let guide = |name: &str| {
-        format!(
-            r#"{{"name": "{name}", "parts": [{{"steps": [{{"kind": "kill", "kill": ["a rat"]}}]}}]}}"#
-        )
-    };
-    std::fs::write(
-        legends.join("site").join("epic-a.json"),
-        guide("From the site"),
-    )
-    .unwrap();
-    std::fs::write(legends.join("site").join("epic-b.json"), guide("B")).unwrap();
-    std::fs::write(legends.join("epic-a.json"), guide("By hand")).unwrap();
-    std::fs::write(legends.join("epic-c.json"), "not json").unwrap();
-    let e = Engine::with_game(
-        "Tester".into(),
-        SpellDb::empty(),
-        norrlog_core::Game::EverQuestLegends,
-    )
-    .with_settings_dir(Some(dir.clone()));
-    let r = e.guides();
-    let names: Vec<(&str, &str)> = r
-        .guides
-        .iter()
-        .map(|g| (g.slug.as_str(), g.name.as_str()))
-        .collect();
-    assert_eq!(names, [("epic-a", "By hand"), ("epic-b", "B")]);
-    assert!(e
-        .settings_errors()
-        .iter()
-        .any(|(f, _)| f == "guides/everquest-legends/epic-c.json"));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
