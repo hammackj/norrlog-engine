@@ -402,7 +402,13 @@ impl SpellDb {
         // further along. `shift` below is how many columns a row has past
         // 173. Reading the old positions from the new file is silent: the
         // effects column held a bare number, and every proc grant, charm
-        // and linked spell quietly came back empty.
+        // and linked spell quietly came back empty. The 2026-12 Legends
+        // file has 191: the 17 new columns sit after the category, which
+        // stays at 147, while the effects stay last. Shifting the category
+        // by all 18 read a column that is 0 for nearly every spell, so
+        // every slow, malo and DoT came back as Other. Checked against live
+        // EverQuest's file: column 147 agrees on all 68,928 spells the two
+        // share by id and name.
         const F_CATEGORY: usize = 146;
         const FIELDS_V1: usize = 173;
         // Live EverQuest's file (2026-11) is a different, shorter layout:
@@ -468,7 +474,9 @@ impl SpellDb {
             // whatever number sits at a guessed position.
             let f_effects = f.len() - 1;
             let f_category = match f.len() {
-                n if n >= FIELDS_V1 => F_CATEGORY + (n - FIELDS_V1),
+                // One column came in before the category (174 fields);
+                // the 17 Legends added in 2026-12 (191) came after it.
+                n if n >= FIELDS_V1 => F_CATEGORY + (n - FIELDS_V1).min(1),
                 FIELDS_LIVE => F_CATEGORY_LIVE,
                 _ => usize::MAX,
             };
@@ -2485,6 +2493,26 @@ mod tests {
             );
             assert_eq!(s.category_id, 4);
         }
+    }
+
+    /// Legends' 2026-12 file is 191 fields: the category stays at 147,
+    /// where the 174-field file had it, and the effect table is last.
+    #[test]
+    fn the_191_field_legends_layout_reads_its_category() {
+        let mut f = vec!["0".to_string(); 191];
+        f[0] = "752".into();
+        f[1] = "Malosini".into();
+        f[147] = "4".into();
+        f[190] = "1|22|1|0|100|51$2|85|6908|400|100|0".into();
+        let path =
+            std::env::temp_dir().join(format!("norrlog-spells-191-{}.txt", std::process::id()));
+        std::fs::write(&path, f.join("^") + "\n").unwrap();
+        let spells = SpellDb::load_spells(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        let s = &spells[&752];
+        assert_eq!(s.category_id, 4);
+        assert_eq!(s.category(), EffectCategory::Detrimental);
+        assert!(s.is_charm);
     }
 
     /// Live EverQuest's file is 166 fields: the category at 145, the effect

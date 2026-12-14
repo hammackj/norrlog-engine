@@ -71,6 +71,10 @@ impl Engine {
             let trio = norrlog_core::class::parse_class_list(classes);
             if !trio.is_empty() {
                 self.class_levels.on_who(entry.timestamp, *level, &trio);
+                // Spell durations scale with the caster's level. A log that
+                // never shows a ding would otherwise time every spell at
+                // level 1: Turgur's Insects, a tick a level, ran 6 s.
+                self.resolver.set_level(*level);
                 // The game naming your own loadout beats any inference
                 // from spell set names or cast history.
                 self.classes.observe_who(entry.timestamp, &trio);

@@ -1264,3 +1264,97 @@ fn a_stated_class_switches_the_timers_at_once() {
         "seconds later, not a minute"
     );
 }
+
+/// Two shaman spells as a spell file has them: one learnt at 62, one at 85.
+fn shaman_db() -> SpellDb {
+    use norrlog_core::class::{Class, CLASS_CANNOT_CAST, CLASS_COUNT};
+    use norrlog_core::spell::Spell;
+    let spell = |id: u32, name: &str, level: u8| {
+        let mut class_levels = [CLASS_CANNOT_CAST; CLASS_COUNT];
+        class_levels[Class::Shaman.index()] = level;
+        Spell {
+            id,
+            name: name.into(),
+            cast_time_ms: 0,
+            recovery_ms: 0,
+            recast_ms: 0,
+            duration_formula: 0,
+            duration_cap: 0,
+            mana: 0,
+            landed_on_you: None,
+            landed_on_other: None,
+            fades: None,
+            class_levels,
+            good_effect: 1,
+            category_id: 1,
+            timer: 0,
+            is_charm: false,
+            linked: Vec::new(),
+            procs: Vec::new(),
+        }
+    };
+    SpellDb::from_spells(
+        [
+            (3381, spell(3381, "Ancestral Guard", 62)),
+            (19475, spell(19475, "Talisman of Unity", 85)),
+        ]
+        .into(),
+    )
+}
+
+/// A class panel lists what this character can have: a spell the file
+/// gives the class at or below its level, or an ability the log has seen
+/// used. A level 70 shaman is not told it is missing a level 85 buff, nor
+/// shown AAs the spell file does not hold until it uses them.
+#[test]
+fn a_class_panel_lists_only_what_the_character_can_have() {
+    let mut e = Engine::new("Tharn".to_string(), shaman_db());
+    feed(
+        &mut e,
+        &[
+            "[Tue Dec 01 17:20:00 2026] You have entered The Plane of Knowledge.",
+            "[Tue Dec 01 17:20:01 2026] [70 Shaman] Tharn (Iksar)",
+            "[Tue Dec 01 17:20:02 2026] You have entered The Plane of Knowledge.",
+        ],
+    );
+    let panel = e.snapshot(5).class_panel.expect("the shaman panel");
+    let buffs: Vec<&str> = panel.buffs.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(buffs, ["Ancestral Guard"], "not the level 85 Talisman");
+    assert!(
+        panel.cooldowns.is_empty(),
+        "no AA shown before it is used: {:?}",
+        panel
+            .cooldowns
+            .iter()
+            .map(|c| &c.state.name)
+            .collect::<Vec<_>>()
+    );
+
+    feed(
+        &mut e,
+        &[
+            "[Tue Dec 01 17:21:00 2026] [85 Shaman] Tharn (Iksar)",
+            "[Tue Dec 01 17:21:01 2026] You have entered The Plane of Knowledge.",
+        ],
+    );
+    let panel = e.snapshot(5).class_panel.expect("the shaman panel");
+    let buffs: Vec<&str> = panel.buffs.iter().map(|b| b.name.as_str()).collect();
+    assert!(buffs.contains(&"Talisman of Unity"), "{buffs:?}");
+}
+
+/// Your own `/who` row sets the level spell durations are worked out at.
+/// A log with no ding timed every spell at level 1: a spell lasting a tick
+/// a level ran 6 s and was gone from On others at once.
+#[test]
+fn your_who_row_sets_the_level_durations_use() {
+    let mut e = Engine::new("Tharn".to_string(), SpellDb::empty());
+    feed(
+        &mut e,
+        &[
+            "[Tue Dec 01 17:20:00 2026] You have entered The Plane of Knowledge.",
+            "[Tue Dec 01 17:20:01 2026] [47 SHM/WAR/CLR] Tharn (Iksar)",
+            "[Tue Dec 01 17:20:02 2026] You have entered The Plane of Knowledge.",
+        ],
+    );
+    assert_eq!(e.resolver.level(), 47);
+}

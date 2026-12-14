@@ -244,6 +244,11 @@ impl Engine {
         let watched = m
             .buffs
             .iter()
+            .filter(|w| {
+                std::iter::once(&w.name)
+                    .chain(&w.also)
+                    .any(|n| up(n).is_some() || self.within_reach(m.class, n) == Some(true))
+            })
             .map(|w| {
                 // The first of the line that is up, named as it is.
                 let (name, b) = std::iter::once(&w.name)
@@ -275,6 +280,10 @@ impl Engine {
         let cooldowns = m
             .cooldowns
             .iter()
+            .filter(|c| {
+                self.within_reach(m.class, &c.name) == Some(true)
+                    || self.cooldowns.state(&c.name, now).used_ago.is_some()
+            })
             .map(|c| norrlog_api::CooldownRow {
                 state: {
                     let s = self.cooldowns.state(&c.name, now);
@@ -336,6 +345,31 @@ impl Engine {
             _ => {}
         }
         Some(out)
+    }
+
+    /// Whether a module's spell is one this character can have: `Some(true)`
+    /// when the loaded spell file gives it to `class` at or below the
+    /// character's level in that class (any level, while that is not
+    /// known), `Some(false)` when it is above it, and `None` when the file
+    /// does not give it to the class at all. A module is written for one
+    /// game at the top level; Legends' file lacks most of live's newer
+    /// spells, and a level 47 shaman has none of the level 85 ones, so
+    /// those are left off rather than listed as never seen. An AA is not a
+    /// spell the class learns at a level, so it is `None` too, and is shown
+    /// once the log has seen it used.
+    fn within_reach(&self, class: norrlog_core::class::Class, name: &str) -> Option<bool> {
+        let learnt = self
+            .resolver
+            .db()
+            .class_levels_for_name(name)?
+            .get(class.index())
+            .copied()
+            .filter(|&l| l < 254)?;
+        Some(
+            self.class_levels
+                .level_of(class)
+                .is_none_or(|have| have >= u32::from(learnt)),
+        )
     }
 
     /// The bard and shaman epics: on you now, and when the next is due by

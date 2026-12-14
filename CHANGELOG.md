@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **Legends spells have their categories again.** The December Legends
+  spell file has 191 columns. The 17 new ones come after the category, but
+  the category was read 18 columns along, where nearly every spell has 0.
+  So every Legends spell came out as Other: slows, malos and DoTs were
+  missing from the Shaman panel's targets, and nothing was coloured by
+  kind. Column 147 agrees with live EverQuest's file on all 68,928 spells
+  the two share.
+- **Your `/who` row sets the level spell durations use.** Only a ding did
+  before, so a log with no ding timed every spell at level 1: Turgur's
+  Insects ran 6 s and vanished from On others at once.
+- **Class panels list only what the character can have.** A watched buff
+  or timer whose spell the loaded file gives the class above the
+  character's level is left off, and so is one the file doesn't hold (an
+  AA, or a spell the game lacks) until the log shows it used. A Legends or
+  low-level shaman no longer sees a page of "not seen" and "Talisman of
+  Unity missing".
+
 ## 0.5.1 (2026-12-14)
 
 - **A long log's first read is fast again when no class is stated.** The
