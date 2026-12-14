@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 (2026-12-14)
 
 - **A long log's first read is fast again when no class is stated.** The
   ability timers asked which class is played on every line, and without a
