@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-13)
 
 - **The engine is a combat parser now.** Everything that only fed the
   non-combat views is removed:
