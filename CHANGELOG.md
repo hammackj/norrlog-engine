@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 (2026-12-14)
+
+- No engine changes. The version moves with Norrlog 0.5.0.
+
 ## 0.4.0 (2026-12-13)
 
 - **The engine is a combat parser now.** Everything that only fed the
