@@ -369,6 +369,28 @@ impl SkyTracker {
     }
 
     /// Replace the catalogue. Used when the caller loads it from disk.
+    /// Per item (by [`crate::items::match_key`]): how many reached your
+    /// bags (looted, less what was sold or transmuted on pickup), and how
+    /// many were handed in. What another log of the same character, an
+    /// alias's, needs to net its own counts against this one's.
+    pub fn balances(&self) -> Vec<(String, u32, u32)> {
+        let mut keys: Vec<&String> = self.looted.keys().chain(self.turned_in.keys()).collect();
+        keys.sort();
+        keys.dedup();
+        keys.into_iter()
+            .map(|k| {
+                let looted = self.looted.get(k).copied().unwrap_or(0);
+                let gone = self.gone.get(k).copied().unwrap_or(0);
+                let given = self.turned_in.get(k).copied().unwrap_or(0);
+                (
+                    crate::items::match_key(k),
+                    looted.saturating_sub(gone),
+                    given,
+                )
+            })
+            .collect()
+    }
+
     pub fn set_definitions(&mut self, defs: Vec<SkyQuestDef>) {
         self.defs = defs;
     }
@@ -950,7 +972,7 @@ mod tests {
         let mut t = SkyTracker::new();
         let def = t.definitions()[0].clone();
         t.on_loot(&def.rune, 1);
-        let mut r = t.report(&[def.class.clone()]);
+        let mut r = t.report(std::slice::from_ref(&def.class));
         let mut listed = HashMap::new();
         for i in &def.items {
             *listed

@@ -3,7 +3,6 @@
 use super::*;
 
 impl Engine {
-    /// Aggregate every looted item across the log, most recent first.
     /// The whole log's loot. The server always asks for a window, so this
     /// unbounded form exists for the tests.
     #[cfg(test)]
@@ -11,358 +10,72 @@ impl Engine {
         self.loot_tally_since(None)
     }
 
-    /// Aggregate looted items, most recent first.
-    ///
-    /// `since` bounds it to one play session; `None` covers the whole log.
-    /// Everything known about one item: who dropped it, how often against how
-    /// many kills, where, and what it was worth.
-    ///
-    /// The drop rate's denominator is deaths of that creature inside your own
-    /// encounters. That is the honest denominator available — it counts corpses
-    /// you were present for, which is what a drop rate from a personal log can
-    /// mean. It is not the game's underlying loot table, and a corpse left
-    /// unlooted still counts as a kill, so a rate reads low rather than wrong.
+    /// Looted and left items, most recent first; `since` bounds it to one
+    /// play session, `None` covers the whole log.
+    pub fn loot_tally_since(&self, since: Option<i64>) -> Vec<LootTally> {
+        loot_tally(&[&self.sightings()], since)
+    }
+
+    /// Everything this log knows about one item.
     pub fn loot_detail(&self, item: &str) -> Option<LootDetail> {
-        use norrlog_core::encounter::LootFate;
+        loot_detail(&[&self.sightings()], item)
+    }
+
+    /// A cheap stamp of what [`Engine::sightings`], the coin and the Sky
+    /// tracker hold: it changes whenever any of them could have, so a caller
+    /// keeping them can skip writing what has not moved.
+    pub fn loot_stamp(&self) -> String {
+        let coin: u64 = self.coin.totals().values().map(|c| c.times).sum();
+        format!(
+            "{}:{}:{}:{}:{}",
+            self.all_loot.len(),
+            self.all_left.len(),
+            self.encounters.len(),
+            coin,
+            self.sky.turn_in_log().len()
+        )
+    }
+
+    /// What this log saw drop, taken or left, with where, and the deaths in
+    /// its fights: what [`loot_tally`] and [`loot_detail`] read, and what a
+    /// caller keeps to combine logs (an alias's, say) with this one.
+    pub fn sightings(&self) -> Sightings {
         use std::collections::HashMap;
-        /// An instance mode and tier, or `None` where no zone was known.
-        type Tier = Option<(norrlog_core::zone::Mode, u8)>;
-
-        let wanted = item.to_lowercase();
-        let drops: Vec<_> = self
-            .all_loot
-            .iter()
-            .filter(|l| l.item.to_lowercase() == wanted)
-            .collect();
-        let left: Vec<_> = self
-            .all_left
-            .iter()
-            .filter(|l| l.item.to_lowercase() == wanted)
-            .collect();
-        // An item never picked up still has a page. It is a normal outcome
-        // here — the client has no auto-sell, so most of what drops is left
-        // where it fell — and refusing to open it made every such row in the
-        // list a dead end.
-        if drops.is_empty() && left.is_empty() {
-            return None;
-        }
-
-        // Deaths per creature in your fights, keyed with the article stripped
-        // so "a scaled wolf tracker" from a death line meets the drop
-        // tracker's "scaled wolf tracker". Built once, not per source.
-        //
-        // Counted per tier as well as in all, because a source row is per
-        // tier: an Awakened and a Refined goblin are different creatures with
-        // different loot, and the rate for each needs its own kills.
-        let tier_of = |zone: Option<&String>| {
-            zone.map(|z| {
-                let z = norrlog_core::zone::Zone::parse(z);
-                (z.mode, z.difficulty)
-            })
-        };
-        let mut deaths: HashMap<String, u64> = HashMap::new();
-        let mut deaths_in: HashMap<(String, Tier), u64> = HashMap::new();
+        let mut kills: HashMap<(String, Option<String>), u64> = HashMap::new();
         for enc in self.encounters.iter().chain(self.tracker.current()) {
-            let tier = tier_of(enc.zone.as_ref());
             for d in &enc.deaths {
                 if !d.victim.eq_ignore_ascii_case(&self.player) {
                     let key = norrlog_core::items::canonical_npc(&d.victim).to_lowercase();
-                    *deaths_in.entry((key.clone(), tier)).or_default() += 1;
-                    *deaths.entry(key).or_default() += 1;
+                    *kills.entry((key, enc.zone.clone())).or_default() += 1;
                 }
             }
         }
-
-        // Times this item was seen on a corpse and left there, per creature,
-        // and where. Keyed with the client's article stripped so it meets the
-        // loot rows; the zone is the one the sighting happened in, found the
-        // way a pickup's is.
-        // Per zone, sightings either way: an item only ever left still
-        // dropped somewhere, and a zone count of 0 beside a creature row
-        // naming the zone contradicted itself.
-        let mut zones: HashMap<String, u64> = HashMap::new();
-        let mut left_behind: HashMap<(String, Tier), (String, u64, Vec<String>)> = HashMap::new();
-        for l in &left {
-            if let Some(src) = &l.source {
-                let zone = self.zone_label_at(l.timestamp);
-                let e = left_behind
-                    .entry((
-                        norrlog_core::items::canonical_npc(src).to_lowercase(),
-                        tier_of(zone.as_ref()),
-                    ))
-                    .or_insert_with(|| (src.clone(), 0, Vec::new()));
-                e.1 += 1;
-                if let Some(z) = zone {
-                    *zones.entry(z.clone()).or_default() += 1;
-                    if !e.2.contains(&z) {
-                        e.2.push(z);
-                    }
-                }
-            }
-        }
-
-        let mut by_mob: HashMap<(String, Tier), LootSource> = HashMap::new();
-        let mut stacks: HashMap<u64, u64> = HashMap::new();
-        let (mut kept, mut sold, mut stored, mut transmuted) = (0u64, 0u64, 0u64, 0u64);
-        let (mut sold_total, mut sales, mut best_sale) = (0u64, 0u64, 0u64);
-
-        for l in &drops {
-            *stacks.entry(l.quantity.max(1)).or_default() += 1;
-            match l.fate {
-                LootFate::Kept => kept += l.quantity,
-                LootFate::Sold => sold += l.quantity,
-                LootFate::Stored => stored += l.quantity,
-                LootFate::Transmuted => transmuted += l.quantity,
-            }
-            if let Some(c) = l.sold_for_copper {
-                sold_total += c;
-                sales += 1;
-                best_sale = best_sale.max(c);
-            }
-            // The zone you were in, whether or not a fight was open: the
-            // last fight's corpse is looted before that fight closes.
-            let zone = self.zone_label_at(l.timestamp);
-            if let Some(z) = &zone {
-                *zones.entry(z.clone()).or_default() += 1;
-            }
-            if let Some(src) = &l.source {
-                // Keyed the way `left_behind` and `kills` are, article
-                // stripped, or a creature both looted and left on would meet
-                // itself as two rows.
-                let tier = tier_of(zone.as_ref());
-                let e = by_mob
-                    .entry((norrlog_core::items::canonical_npc(src).to_lowercase(), tier))
-                    .or_insert_with(|| LootSource {
-                        mob: src.clone(),
-                        drops: 0,
-                        left: 0,
-                        quantity: 0,
-                        kills: 0,
-                        rate: None,
-                        zones: Vec::new(),
-                        last: 0,
-                        mode: String::new(),
-                        difficulty: 0,
-                    });
-                e.drops += 1;
-                e.quantity += l.quantity;
-                e.last = e.last.max(l.timestamp);
-                if let Some(z) = zone {
-                    if !e.zones.contains(&z) {
-                        e.zones.push(z);
-                    }
-                }
-            }
-        }
-
-        // A creature you saw drop this and never looted from has no entry in
-        // the loot log at all, so it would be missing from a table headed
-        // "Dropped by" — which is the very omission this is here to fix.
-        for (key, (npc, left, seen_in)) in &left_behind {
-            if !by_mob.contains_key(key) {
-                by_mob.insert(
-                    key.clone(),
-                    LootSource {
-                        mob: npc.clone(),
-                        drops: 0,
-                        left: *left,
-                        quantity: 0,
-                        kills: 0,
-                        rate: None,
-                        // Where this item was seen on this creature: with no
-                        // loot behind the row, every one of them is a sighting
-                        // left on the corpse.
-                        zones: seen_in.clone(),
-                        last: 0,
-                        mode: String::new(),
-                        difficulty: 0,
-                    },
-                );
-            }
-        }
-
-        let mut sources: Vec<LootSource> = by_mob
-            .into_iter()
-            .map(|((key, tier), mut s)| {
-                // The larger of two counts that see different kills. Deaths
-                // in your fights include a groupmate's kill you never hit,
-                // whose corpse you could still loot; the drop tracker counts
-                // only kills you took part in, but also one made outside any
-                // open encounter, which the fights never see (the eqparser
-                // fork's case, fc4e21b). On the Legends reference log the
-                // first runs larger (108 against 75 for one skeleton), so
-                // taking the tracker's alone would shrink the denominator and
-                // inflate the figure. The larger keeps it a floor.
-                //
-                // Per tier where the tier is known, from the bestiary, which
-                // counts kills by zone variant as the tracker does by name.
-                // Where it is not (a drop outside any fight with a zone), the
-                // row is about the creature at large and takes the pooled
-                // counts, as every row did before tiers were split.
-                // Deaths in your fights, per tier where the tier is known:
-                // an Awakened and a Refined goblin are different creatures
-                // with different loot. A floor: a corpse you never opened
-                // still counts, and a kill outside any fight does not.
-                s.kills = match tier {
-                    Some(_) => deaths_in.get(&(key.clone(), tier)).copied().unwrap_or(0),
-                    None => deaths.get(key.as_str()).copied().unwrap_or(0),
-                };
-                if let Some((mode, difficulty)) = tier {
-                    s.mode = mode.as_str().to_string();
-                    s.difficulty = difficulty;
-                }
-                // The times you walked away from it are in the drop tracker,
-                // not in the loot log — the loot log only ever records what
-                // you actually took.
-                s.left = left_behind
-                    .get(&(key.clone(), tier))
-                    .map(|(_, n, _)| *n)
-                    .unwrap_or(0);
-                s.rate = (s.kills > 0).then(|| (s.drops + s.left) as f64 / s.kills as f64);
-                s.zones.sort();
-                s
-            })
-            .collect();
-        sources.sort_by(|a, b| {
-            (b.drops + b.left)
-                .cmp(&(a.drops + a.left))
-                .then_with(|| a.mob.cmp(&b.mob))
-        });
-
-        let mut zones: Vec<(String, u64)> = zones.into_iter().collect();
-        zones.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let mut stacks: Vec<(u64, u64)> = stacks.into_iter().collect();
-        stacks.sort_by_key(|s| s.0);
-
-        Some(LootDetail {
-            // Whichever list has it. An item only ever left behind has no
-            // loot row to take the spelling from.
-            item: drops
-                .first()
-                .map(|l| l.item.clone())
-                .unwrap_or_else(|| left[0].item.clone()),
-            total: drops.iter().map(|l| l.quantity).sum(),
-            drops: drops.len() as u64,
-            left: left.len() as u64,
-            // Both lists bound the span. An item picked up once and walked
-            // past ten times was seen over the whole of that stretch, and
-            // dating it only by the pickup would say it was seen once.
-            first_seen: drops
-                .iter()
-                .map(|l| l.timestamp)
-                .chain(left.iter().map(|l| l.timestamp))
-                .min()
-                .unwrap_or(0),
-            last_seen: drops
-                .iter()
-                .map(|l| l.timestamp)
-                .chain(left.iter().map(|l| l.timestamp))
-                .max()
-                .unwrap_or(0),
-            sources,
-            zones,
-            kept,
-            sold,
-            stored,
-            transmuted,
-            sold_total_copper: sold_total,
-            sales,
-            best_sale_copper: best_sale,
-            stacks,
-        })
-    }
-
-    pub fn loot_tally_since(&self, since: Option<i64>) -> Vec<LootTally> {
-        use std::collections::HashMap;
-        let mut map: HashMap<String, LootTally> = HashMap::new();
-        {
-            for l in self
+        Sightings {
+            loot: self
                 .all_loot
                 .iter()
-                .filter(|l| since.is_none_or(|s| l.timestamp >= s))
-            {
-                let t = map.entry(l.item.clone()).or_insert_with(|| LootTally {
-                    item: l.item.clone(),
-                    count: 0,
-                    left: 0,
-                    sources: Vec::new(),
-                    last_seen: 0,
-                    sold_total_copper: 0,
-                    kept: 0,
-                    sold: 0,
-                    stored: 0,
-                    transmuted: 0,
-                    stored_in: Vec::new(),
-                    transmuted_into: Vec::new(),
-                });
-                t.count += l.quantity;
-                t.last_seen = t.last_seen.max(l.timestamp);
-                t.sold_total_copper += l.sold_for_copper.unwrap_or(0);
-                use norrlog_core::encounter::LootFate;
-                match l.fate {
-                    LootFate::Kept => t.kept += l.quantity,
-                    LootFate::Sold => t.sold += l.quantity,
-                    LootFate::Stored => t.stored += l.quantity,
-                    LootFate::Transmuted => t.transmuted += l.quantity,
-                }
-                if let Some(d) = &l.destination {
-                    let bucket = match l.fate {
-                        LootFate::Transmuted => &mut t.transmuted_into,
-                        _ => &mut t.stored_in,
-                    };
-                    if !bucket.contains(d) {
-                        bucket.push(d.clone());
-                    }
-                }
-                if let Some(src) = &l.source {
-                    if !t.sources.contains(src) {
-                        t.sources.push(src.clone());
-                    }
-                }
-            }
+                .map(|l| LootSighting {
+                    zone: self.zone_label_at(l.timestamp),
+                    record: l.clone(),
+                })
+                .collect(),
+            left: self
+                .all_left
+                .iter()
+                .map(|l| LeftSighting {
+                    zone: self.zone_label_at(l.timestamp),
+                    record: l.clone(),
+                })
+                .collect(),
+            kills: kills
+                .into_iter()
+                .map(|((creature, zone), count)| KillCount {
+                    creature,
+                    zone,
+                    count,
+                })
+                .collect(),
         }
-        // Items left on a corpse, folded in on the same key. An item never
-        // picked up gets a row of its own: it is something the log saw drop,
-        // and leaving it out is what made this list describe the player's
-        // taste rather than the creatures' loot.
-        for l in self
-            .all_left
-            .iter()
-            .filter(|l| since.is_none_or(|s| l.timestamp >= s))
-        {
-            let t = map.entry(l.item.clone()).or_insert_with(|| LootTally {
-                item: l.item.clone(),
-                count: 0,
-                left: 0,
-                sources: Vec::new(),
-                last_seen: 0,
-                sold_total_copper: 0,
-                kept: 0,
-                sold: 0,
-                stored: 0,
-                transmuted: 0,
-                stored_in: Vec::new(),
-                transmuted_into: Vec::new(),
-            });
-            t.left += 1;
-            t.last_seen = t.last_seen.max(l.timestamp);
-            if let Some(src) = &l.source {
-                if !t.sources.contains(src) {
-                    t.sources.push(src.clone());
-                }
-            }
-        }
-
-        let mut v: Vec<LootTally> = map.into_values().collect();
-        // Newest first; a chest's items all land in the same second, so the
-        // name breaks the tie, or the order is the HashMap's and changes on
-        // every start.
-        v.sort_by(|a, b| {
-            b.last_seen
-                .cmp(&a.last_seen)
-                .then_with(|| a.item.cmp(&b.item))
-        });
-        v
     }
 
     /// Where you were at `ts`: the place name, mode and tier stripped.
@@ -511,4 +224,304 @@ fn mote_tier(name: &str) -> u8 {
 fn is_mote(item: &str) -> bool {
     item.split(|c: char| !c.is_ascii_alphanumeric())
         .any(|w| w.eq_ignore_ascii_case("mote"))
+}
+
+/// What one log saw drop and die: its loot, what was left on corpses, and
+/// the deaths in its fights, each with the zone as the client labelled it.
+/// See [`Engine::sightings`].
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
+pub struct Sightings {
+    pub loot: Vec<LootSighting>,
+    pub left: Vec<LeftSighting>,
+    pub kills: Vec<KillCount>,
+}
+
+/// An item taken, and the zone label it was taken in.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct LootSighting {
+    pub record: norrlog_core::encounter::LootRecord,
+    pub zone: Option<String>,
+}
+
+/// An item left on a corpse, and the zone label it was seen in.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct LeftSighting {
+    pub record: LeftRecord,
+    pub zone: Option<String>,
+}
+
+/// Deaths of one creature (its name without the article, lowercased) in one
+/// zone label, inside fights.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct KillCount {
+    pub creature: String,
+    pub zone: Option<String>,
+    pub count: u64,
+}
+
+/// An instance mode and tier, or `None` where no zone was known.
+type Tier = Option<(norrlog_core::zone::Mode, u8)>;
+
+fn tier_of(zone: Option<&str>) -> Tier {
+    zone.map(|z| {
+        let z = norrlog_core::zone::Zone::parse(z);
+        (z.mode, z.difficulty)
+    })
+}
+
+/// Looted and left items across `logs`, newest first; `since` bounds it.
+///
+/// An item never picked up gets a row of its own: it is something the log
+/// saw drop, and leaving it out made the list describe the player's taste
+/// rather than the creatures' loot.
+pub fn loot_tally(logs: &[&Sightings], since: Option<i64>) -> Vec<LootTally> {
+    use norrlog_core::encounter::LootFate;
+    use std::collections::HashMap;
+    let blank = |item: &str| LootTally {
+        item: item.to_string(),
+        count: 0,
+        left: 0,
+        sources: Vec::new(),
+        last_seen: 0,
+        sold_total_copper: 0,
+        kept: 0,
+        sold: 0,
+        stored: 0,
+        transmuted: 0,
+        stored_in: Vec::new(),
+        transmuted_into: Vec::new(),
+    };
+    let mut map: HashMap<String, LootTally> = HashMap::new();
+    let within = |ts: i64| since.is_none_or(|s| ts >= s);
+    for l in logs
+        .iter()
+        .flat_map(|s| &s.loot)
+        .map(|l| &l.record)
+        .filter(|l| within(l.timestamp))
+    {
+        let t = map.entry(l.item.clone()).or_insert_with(|| blank(&l.item));
+        t.count += l.quantity;
+        t.last_seen = t.last_seen.max(l.timestamp);
+        t.sold_total_copper += l.sold_for_copper.unwrap_or(0);
+        match l.fate {
+            LootFate::Kept => t.kept += l.quantity,
+            LootFate::Sold => t.sold += l.quantity,
+            LootFate::Stored => t.stored += l.quantity,
+            LootFate::Transmuted => t.transmuted += l.quantity,
+        }
+        if let Some(d) = &l.destination {
+            let bucket = match l.fate {
+                LootFate::Transmuted => &mut t.transmuted_into,
+                _ => &mut t.stored_in,
+            };
+            if !bucket.contains(d) {
+                bucket.push(d.clone());
+            }
+        }
+        if let Some(src) = &l.source {
+            if !t.sources.contains(src) {
+                t.sources.push(src.clone());
+            }
+        }
+    }
+    for l in logs
+        .iter()
+        .flat_map(|s| &s.left)
+        .map(|l| &l.record)
+        .filter(|l| within(l.timestamp))
+    {
+        let t = map.entry(l.item.clone()).or_insert_with(|| blank(&l.item));
+        t.left += 1;
+        t.last_seen = t.last_seen.max(l.timestamp);
+        if let Some(src) = &l.source {
+            if !t.sources.contains(src) {
+                t.sources.push(src.clone());
+            }
+        }
+    }
+    let mut v: Vec<LootTally> = map.into_values().collect();
+    // Newest first; a chest's items all land in the same second, so the
+    // name breaks the tie.
+    v.sort_by(|a, b| {
+        b.last_seen
+            .cmp(&a.last_seen)
+            .then_with(|| a.item.cmp(&b.item))
+    });
+    v
+}
+
+/// Everything `logs` know about one item: who dropped it, how often against
+/// how many kills, where, and what it was worth.
+///
+/// The rate's denominator is deaths of that creature inside fights the logs
+/// hold: a corpse left unopened still counts, and a kill outside any fight
+/// does not, so a rate reads low rather than wrong.
+pub fn loot_detail(logs: &[&Sightings], item: &str) -> Option<LootDetail> {
+    use norrlog_core::encounter::LootFate;
+    use norrlog_core::items::canonical_npc;
+    use std::collections::HashMap;
+
+    let wanted = item.to_lowercase();
+    let drops: Vec<&LootSighting> = logs
+        .iter()
+        .flat_map(|s| &s.loot)
+        .filter(|l| l.record.item.to_lowercase() == wanted)
+        .collect();
+    let left: Vec<&LeftSighting> = logs
+        .iter()
+        .flat_map(|s| &s.left)
+        .filter(|l| l.record.item.to_lowercase() == wanted)
+        .collect();
+    if drops.is_empty() && left.is_empty() {
+        return None;
+    }
+
+    // Deaths per creature, in all and per tier: a creature at two tiers is
+    // two creatures with different loot.
+    let mut deaths: HashMap<String, u64> = HashMap::new();
+    let mut deaths_in: HashMap<(String, Tier), u64> = HashMap::new();
+    for k in logs.iter().flat_map(|s| &s.kills) {
+        *deaths_in
+            .entry((k.creature.clone(), tier_of(k.zone.as_deref())))
+            .or_default() += k.count;
+        *deaths.entry(k.creature.clone()).or_default() += k.count;
+    }
+
+    // Per zone, sightings either way.
+    let mut zones: HashMap<String, u64> = HashMap::new();
+    let mut left_behind: HashMap<(String, Tier), (String, u64, Vec<String>)> = HashMap::new();
+    for l in &left {
+        if let Some(src) = &l.record.source {
+            let e = left_behind
+                .entry((
+                    canonical_npc(src).to_lowercase(),
+                    tier_of(l.zone.as_deref()),
+                ))
+                .or_insert_with(|| (src.clone(), 0, Vec::new()));
+            e.1 += 1;
+            if let Some(z) = &l.zone {
+                *zones.entry(z.clone()).or_default() += 1;
+                if !e.2.contains(z) {
+                    e.2.push(z.clone());
+                }
+            }
+        }
+    }
+
+    let blank = |mob: &str| LootSource {
+        mob: mob.to_string(),
+        drops: 0,
+        left: 0,
+        quantity: 0,
+        kills: 0,
+        rate: None,
+        zones: Vec::new(),
+        last: 0,
+        mode: String::new(),
+        difficulty: 0,
+    };
+    let mut by_mob: HashMap<(String, Tier), LootSource> = HashMap::new();
+    let mut stacks: HashMap<u64, u64> = HashMap::new();
+    let (mut kept, mut sold, mut stored, mut transmuted) = (0u64, 0u64, 0u64, 0u64);
+    let (mut sold_total, mut sales, mut best_sale) = (0u64, 0u64, 0u64);
+    for s in &drops {
+        let l = &s.record;
+        *stacks.entry(l.quantity.max(1)).or_default() += 1;
+        match l.fate {
+            LootFate::Kept => kept += l.quantity,
+            LootFate::Sold => sold += l.quantity,
+            LootFate::Stored => stored += l.quantity,
+            LootFate::Transmuted => transmuted += l.quantity,
+        }
+        if let Some(c) = l.sold_for_copper {
+            sold_total += c;
+            sales += 1;
+            best_sale = best_sale.max(c);
+        }
+        if let Some(z) = &s.zone {
+            *zones.entry(z.clone()).or_default() += 1;
+        }
+        if let Some(src) = &l.source {
+            let e = by_mob
+                .entry((
+                    canonical_npc(src).to_lowercase(),
+                    tier_of(s.zone.as_deref()),
+                ))
+                .or_insert_with(|| blank(src));
+            e.drops += 1;
+            e.quantity += l.quantity;
+            e.last = e.last.max(l.timestamp);
+            if let Some(z) = &s.zone {
+                if !e.zones.contains(z) {
+                    e.zones.push(z.clone());
+                }
+            }
+        }
+    }
+    // A creature seen dropping this and never looted from still belongs
+    // under "Dropped by".
+    for (key, (npc, _, seen_in)) in &left_behind {
+        by_mob.entry(key.clone()).or_insert_with(|| LootSource {
+            zones: seen_in.clone(),
+            ..blank(npc)
+        });
+    }
+
+    let mut sources: Vec<LootSource> = by_mob
+        .into_iter()
+        .map(|((key, tier), mut s)| {
+            s.kills = match tier {
+                Some(_) => deaths_in.get(&(key.clone(), tier)).copied().unwrap_or(0),
+                None => deaths.get(key.as_str()).copied().unwrap_or(0),
+            };
+            if let Some((mode, difficulty)) = tier {
+                s.mode = mode.as_str().to_string();
+                s.difficulty = difficulty;
+            }
+            s.left = left_behind
+                .get(&(key.clone(), tier))
+                .map(|(_, n, _)| *n)
+                .unwrap_or(0);
+            s.rate = (s.kills > 0).then(|| (s.drops + s.left) as f64 / s.kills as f64);
+            s.zones.sort();
+            s
+        })
+        .collect();
+    sources.sort_by(|a, b| {
+        (b.drops + b.left)
+            .cmp(&(a.drops + a.left))
+            .then_with(|| a.mob.cmp(&b.mob))
+    });
+
+    let mut zones: Vec<(String, u64)> = zones.into_iter().collect();
+    zones.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut stacks: Vec<(u64, u64)> = stacks.into_iter().collect();
+    stacks.sort_by_key(|s| s.0);
+    let times = || {
+        drops
+            .iter()
+            .map(|l| l.record.timestamp)
+            .chain(left.iter().map(|l| l.record.timestamp))
+    };
+    Some(LootDetail {
+        item: drops
+            .first()
+            .map(|l| l.record.item.clone())
+            .unwrap_or_else(|| left[0].record.item.clone()),
+        total: drops.iter().map(|l| l.record.quantity).sum(),
+        drops: drops.len() as u64,
+        left: left.len() as u64,
+        first_seen: times().min().unwrap_or(0),
+        last_seen: times().max().unwrap_or(0),
+        sources,
+        zones,
+        kept,
+        sold,
+        stored,
+        transmuted,
+        sold_total_copper: sold_total,
+        sales,
+        best_sale_copper: best_sale,
+        stacks,
+    })
 }

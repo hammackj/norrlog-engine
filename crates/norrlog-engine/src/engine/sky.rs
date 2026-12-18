@@ -14,6 +14,12 @@ impl Engine {
         self.sky.turn_in_log()
     }
 
+    /// Per Sky item: how many reached your bags and how many were handed
+    /// in, in this log. See [`norrlog_core::skyquest::SkyTracker::balances`].
+    pub fn sky_balances(&self) -> Vec<(String, u32, u32)> {
+        self.sky.balances()
+    }
+
     /// Fold stored turn-in counts into a report.
     ///
     /// `stored` is (quest, count, most recent) per quest. The tracker only

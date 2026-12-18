@@ -98,7 +98,9 @@ pub struct BuffInfo {
     pub beneficial: bool,
 }
 
-pub use loot::LeftRecord;
+pub use loot::{
+    loot_detail, loot_tally, KillCount, LeftRecord, LeftSighting, LootSighting, Sightings,
+};
 pub use norrlog_api::{ClassInfo, LootDetail, LootSource, LootTally, Totals};
 
 /// One row of an incoming-damage breakdown.
