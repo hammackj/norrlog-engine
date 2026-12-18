@@ -249,6 +249,214 @@ pub struct ApiError {
     pub error: String,
 }
 
+// Loot: `GET /api/loot[?session=1]` and `GET /api/loot/item?item=…`. Moved
+// here from the daemon's engine, which writes them.
+
+/// `GET /api/loot`, every item or (`?session=1`) this session's.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LootList {
+    pub total: usize,
+    pub items: Vec<LootTally>,
+    /// When the current session began, in the log's clock; 0 before one has.
+    /// Always reported, so a client can label the session from either list.
+    pub session_start: i64,
+    pub session_coin_copper: u64,
+}
+
+/// Coin of each kind, in copper. `income` is everything but `spent`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoinSplit {
+    /// Off corpses, a group's split included.
+    pub corpse: u64,
+    /// Items sold as they were looted.
+    pub autosold: u64,
+    /// Items sold to a merchant.
+    pub merchant: u64,
+    /// Paid to merchants.
+    pub spent: u64,
+    pub income: u64,
+}
+
+/// One day's coin, for the history.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoinDay {
+    /// The date, `YYYY-MM-DD`, in the log's (the player's) clock.
+    pub date: String,
+    pub income: u64,
+    pub spent: u64,
+}
+
+/// Coin made in one zone, all time.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoinZone {
+    pub zone: String,
+    pub income: u64,
+}
+
+/// `GET /api/coin`: this session's coin and rate, and the followed log's
+/// totals.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CoinReport {
+    /// When the session began and the log's clock now; 0 before a session.
+    pub session_start: i64,
+    pub now: i64,
+    pub session: CoinSplit,
+    /// Income per hour over the session, once it is five minutes old.
+    pub per_hour: Option<u64>,
+    /// Income in the last hour of the log's clock.
+    pub last_hour: u64,
+    /// The followed log, as far as it has been read.
+    pub all_time: CoinSplit,
+    /// The first coin on file, in the log's clock.
+    pub since: Option<i64>,
+    /// The last fourteen days with any coin, newest first.
+    pub days: Vec<CoinDay>,
+    /// The zones that paid best, most first.
+    pub zones: Vec<CoinZone>,
+    /// True when [`Self::all_time`] (and [`Self::since`]) cover only the
+    /// window the log was loaded from, not the whole log, so the figure is a
+    /// floor.
+    #[serde(default)]
+    pub partial: bool,
+}
+
+/// Everything the log can say about one item.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LootDetail {
+    pub item: String,
+    /// Items received. A stack of five counts as five.
+    pub total: u64,
+    /// Times it dropped and you took it. A stack of five counts as one.
+    pub drops: u64,
+    /// Times it dropped and you left it on the corpse. `drops + left` is how
+    /// often it was seen at all. In live EverQuest, with no auto-sell, it is
+    /// usually the larger of the two. 0 from older daemons.
+    #[serde(default)]
+    pub left: u64,
+    pub first_seen: i64,
+    pub last_seen: i64,
+    /// Who dropped it, most drops first.
+    pub sources: Vec<LootSource>,
+    /// Where it was seen dropping: (zone, sightings, taken and left).
+    pub zones: Vec<(String, u64)>,
+    pub kept: u64,
+    pub sold: u64,
+    pub stored: u64,
+    pub transmuted: u64,
+    /// Sale proceeds across every time it was auto-sold.
+    pub sold_total_copper: u64,
+    pub sales: u64,
+    pub best_sale_copper: u64,
+    /// Stack sizes it arrived in: (size, times). Anything other than a single
+    /// `(1, n)` means the item stacks, which is worth seeing.
+    pub stacks: Vec<(u64, u64)>,
+}
+
+/// One creature's record of dropping an item.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LootSource {
+    pub mob: String,
+    /// Times this creature dropped it and you took it.
+    pub drops: u64,
+    /// Times it dropped and you left it on the corpse. Still the creature
+    /// dropping it, which is what a rate is about. 0 from older daemons.
+    #[serde(default)]
+    pub left: u64,
+    /// Items received from it in total.
+    pub quantity: u64,
+    /// Times this creature died in a fight of yours — the denominator.
+    pub kills: u64,
+    /// `(drops + left) / kills`: sightings per kill. Both go on top, because
+    /// the question is how often the creature drops the item, not how often
+    /// you fancied picking it up.
+    ///
+    /// Not a probability, and it can exceed 1: the client writes one line per
+    /// slot on the corpse, so a creature that drops two of an item yields two
+    /// sightings from one kill. Two per kill is what happened, so the apps
+    /// show it as "per kill", not a percentage. A floor the other way: a
+    /// corpse you never opened still counts as a kill. `None` when no kill of
+    /// this creature was observed, rather than a fabricated certainty.
+    pub rate: Option<f64>,
+    pub zones: Vec<String>,
+    pub last: i64,
+    /// The instance mode this row is about: `open`, `solo`, `group` or
+    /// `instance`, or empty when the drop happened outside any fight with a
+    /// zone, which leaves its tier unknown.
+    ///
+    /// A creature at two tiers is two rows. Its loot and its kill count both
+    /// differ between them, and one rate over the pair would describe
+    /// neither. Empty from older daemons.
+    #[serde(default)]
+    pub mode: String,
+    /// The instance tier, 0 in the open world.
+    #[serde(default)]
+    pub difficulty: u8,
+}
+
+/// A looted item aggregated across the log.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LootTally {
+    pub item: String,
+    /// Quantity actually taken. Zero for an item only ever left behind.
+    pub count: u64,
+    /// Times it was seen on a corpse and left there. In live EverQuest most
+    /// of what drops is not picked up, so a list built on `count` alone is
+    /// what you fancied carrying, not what the creatures dropped. 0 from
+    /// older daemons.
+    #[serde(default)]
+    pub left: u64,
+    pub sources: Vec<String>,
+    pub last_seen: i64,
+    pub sold_total_copper: u64,
+    /// How many of this item met each fate. The same item is routinely both
+    /// kept and auto-sold across a log, so this is a breakdown rather than a
+    /// single verdict.
+    pub kept: u64,
+    pub sold: u64,
+    pub stored: u64,
+    pub transmuted: u64,
+    /// Containers it was auto-routed into.
+    pub stored_in: Vec<String>,
+    /// Items it was combined into on pickup.
+    ///
+    /// Kept apart from `stored_in` because the two are different facts that
+    /// happen to share a field in the log line: "Dragon Hoard" is where an
+    /// item sits, "Whitened Treant Fists +2" is what it became. Two items in
+    /// this log met both fates, and merging them read as nonsense.
+    pub transmuted_into: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Sky: `GET /api/sky`, the Plane of Sky quests (EverQuest Legends).
+
+pub use norrlog_core::skyquest::{
+    BossKills, GiverLine, IslandProgress, SkyItemProgress, SkyQuestProgress, SkyReport,
+};
+
+/// `GET /api/sky`: the quests, and the inventory dump that topped up what
+/// is held, if one was read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkyReply {
+    #[serde(flatten)]
+    pub report: SkyReport,
+    /// The followed character's `/outputfile inventory` dump, when there is
+    /// one. A held count is the larger of what the log accounts for and
+    /// what the dump lists.
+    #[serde(default)]
+    pub inventory: Option<SkyInventory>,
+}
+
+/// The inventory dump a Sky reply read.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SkyInventory {
+    /// The file's name.
+    pub file: String,
+    /// Seconds since it was written, by this machine's clock.
+    pub age_seconds: Option<u64>,
+    /// Sky items it lists that the log alone did not account for.
+    pub added: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

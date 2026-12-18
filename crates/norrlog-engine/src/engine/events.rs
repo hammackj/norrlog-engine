@@ -172,6 +172,9 @@ impl Engine {
                 .is_some_and(|s| s.damaged_by_you);
             if killer.as_ref().is_some_and(|k| k.is_you()) || fought_it {
                 let name = victim.display(&self.player);
+                // A Sky island's named is routinely finished by a charmed
+                // pet, so it is counted on participation too.
+                self.sky.on_kill(entry.timestamp, &name);
                 // Only raid targets. "Something died" is every other line
                 // in the log and would make the alert worthless.
                 if norrlog_core::alert::raid_target(&name).is_some() {

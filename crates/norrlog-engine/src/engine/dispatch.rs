@@ -22,6 +22,10 @@ impl Engine {
 
         self.apply_event(&entry, line_gap);
 
+        // Loot, coin, motes and the Sky quests, after `on_looted` has made
+        // the line's loot record.
+        self.note_loot(&entry);
+
         if let Some(done) = self.tracker.push(&entry) {
             self.push_encounter(done);
         }

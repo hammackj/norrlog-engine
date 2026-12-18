@@ -4,6 +4,7 @@ use super::*;
 
 mod combat_reports;
 mod live_clock;
+mod loot;
 mod persistence;
 mod progress;
 mod reports;

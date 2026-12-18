@@ -98,7 +98,8 @@ pub struct BuffInfo {
     pub beneficial: bool,
 }
 
-pub use norrlog_api::{ClassInfo, Totals};
+pub use loot::LeftRecord;
+pub use norrlog_api::{ClassInfo, LootDetail, LootSource, LootTally, Totals};
 
 /// One row of an incoming-damage breakdown.
 #[derive(Debug, Clone, Serialize)]
@@ -169,6 +170,12 @@ pub struct Snapshot {
     pub current: Option<EncounterSummary>,
     /// Completed fights, newest first.
     pub recent: Vec<EncounterSummary>,
+    /// Motes looted this session, lowest tier first, with the total. On the
+    /// snapshot because the overlay renders from it and nothing else.
+    #[serde(default)]
+    pub session_motes: Vec<(String, u64)>,
+    #[serde(default)]
+    pub session_motes_total: u64,
     /// Seconds the current sitting has been going, so a per-hour figure can be
     /// worked out without a second request. Measured against the log's own
     /// clock — the wall clock is a timezone away from it.
@@ -363,6 +370,26 @@ pub struct Engine {
     /// Typed events for `/api/events`, drained after each batch. Only live
     /// lines add to it: see [`Engine::emit`].
     events: VecDeque<norrlog_api::Event>,
+    /// Every item looted, recorded apart from fights: corpses are looted
+    /// after combat ends, often past the fight's idle timeout.
+    #[serde(default)]
+    all_loot: Vec<norrlog_core::encounter::LootRecord>,
+    /// Items seen on a corpse and left there. In EverQuest, with no
+    /// auto-sell, usually more than what is taken.
+    #[serde(default)]
+    all_left: Vec<LeftRecord>,
+    /// Where you were, over time: (arrived, place name, the client's label).
+    #[serde(default)]
+    zone_log: Vec<(i64, String, String)>,
+    /// Every coin moved, by day, zone and kind.
+    #[serde(default)]
+    coin: norrlog_core::coin::CoinCollector,
+    /// Motes looted since the current session began.
+    #[serde(default)]
+    session_motes: std::collections::BTreeMap<String, u64>,
+    /// The Plane of Sky quests: loot, hand-ins, kills and what givers said.
+    #[serde(default = "norrlog_core::skyquest::SkyTracker::new")]
+    sky: norrlog_core::skyquest::SkyTracker,
     player: String,
     last_timestamp: i64,
     /// When the current play session began.
@@ -516,6 +543,12 @@ impl Engine {
             settled: FightSums::default(),
             settled_count: 0,
             events: VecDeque::new(),
+            all_loot: Vec::new(),
+            all_left: Vec::new(),
+            zone_log: Vec::new(),
+            coin: Default::default(),
+            session_motes: Default::default(),
+            sky: norrlog_core::skyquest::SkyTracker::new(),
             // Hand-made state that nothing can regenerate, so it sits with the
             // buff marks in the config directory rather than beside the
             // rebuildable database. See [`Engine::with_settings_dir`].
@@ -586,6 +619,7 @@ impl Engine {
         self.load_actor_marks();
         self.load_actor_classes();
         self.load_class_modules_off();
+        self.load_sky_quests();
         self
     }
 
@@ -755,6 +789,8 @@ impl Engine {
         self.actor_classes = fresh.actor_classes;
         self.class_modules = fresh.class_modules;
         self.class_modules_off = fresh.class_modules_off;
+        // The quest table is the settings', not the checkpoint's.
+        self.sky.set_definitions(fresh.sky.definitions().to_vec());
 
         // The checkpoint's sums are rebuilt rather than trusted.
         self.settled = FightSums::default();
@@ -862,6 +898,8 @@ impl Engine {
     fn begin_session(&mut self, at: i64) {
         self.session_start = at;
         self.sessions += 1;
+        // The motes panel is "this session".
+        self.session_motes.clear();
     }
 
     /// Seconds of play.
@@ -1053,9 +1091,11 @@ mod class_panel;
 mod dispatch;
 mod events;
 mod levels;
+mod loot;
 mod marks;
 mod meters;
 mod reports;
+mod sky;
 
 #[cfg(test)]
 mod tests;

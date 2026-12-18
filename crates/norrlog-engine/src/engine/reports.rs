@@ -382,6 +382,8 @@ impl Engine {
             current: self.tracker.current().map(|e| self.summarise(e, true)),
             recent,
             session_seconds: (self.last_timestamp - self.session_start).max(0),
+            session_motes: self.session_motes().0,
+            session_motes_total: self.session_motes().1,
             buffs,
             auras,
             debuffs,
