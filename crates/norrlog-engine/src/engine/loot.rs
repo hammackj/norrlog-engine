@@ -32,8 +32,8 @@ impl Engine {
             self.all_left.len(),
             self.encounters.len(),
             coin,
-            self.sky.turn_in_log().len()
-        )
+            self.sky.turn_in_log().len(),
+        ) + &format!(":{}", self.crawls.runs().len())
     }
 
     /// What this log saw drop, taken or left, with where, and the deaths in
@@ -110,6 +110,25 @@ impl Engine {
             .unwrap_or(0)
     }
 
+    /// The level a crawl completing now was run at: the loadout's lowest
+    /// when every class in it has a known level and none was swapped in
+    /// since, else the last `/who` or `Welcome to level N!`, which a fresh
+    /// loadout being levelled has and the stored levels do not.
+    fn crawl_level(&self) -> Option<u32> {
+        let r = self.class_level_report();
+        let last = Some(self.resolver.level()).filter(|l| *l > 0);
+        if r.unknown.is_empty() && !r.needs_who {
+            r.effective.or(last)
+        } else {
+            last.or(r.effective)
+        }
+    }
+
+    /// Every dungeon crawl this log saw completed, oldest first.
+    pub fn crawl_runs(&self) -> Vec<norrlog_core::crawl::CrawlRun> {
+        self.crawls.runs()
+    }
+
     /// Motes looted this session, lowest tier first, with the total.
     pub fn session_motes(&self) -> (Vec<(String, u64)>, u64) {
         let mut v: Vec<(String, u64)> = self
@@ -126,6 +145,10 @@ impl Engine {
     pub(super) fn note_loot(&mut self, entry: &LogEntry) {
         let at = entry.timestamp;
         self.coin.on_entry(entry, self.tracker.current_zone());
+        // Taken out so the level can be asked of the engine on completion.
+        let mut crawls = std::mem::take(&mut self.crawls);
+        crawls.on_entry(entry, || self.crawl_level());
+        self.crawls = crawls;
         match &entry.event {
             Event::Loot {
                 item,
@@ -196,35 +219,7 @@ pub struct LeftRecord {
     pub source: Option<String>,
 }
 
-/// Rank a mote tier, so the panel reads in the order they are earned.
-/// Unknown adjectives sort last: a new tier is likelier high than low.
-fn mote_tier(name: &str) -> u8 {
-    let n = name.to_lowercase();
-    for (i, tier) in [
-        "infinitesimal",
-        "minor",
-        "lesser",
-        "intermediate",
-        "greater",
-        "major",
-        "grand",
-    ]
-    .iter()
-    .enumerate()
-    {
-        if n.contains(tier) {
-            return i as u8;
-        }
-    }
-    u8::MAX
-}
-
-/// Whether a looted item is a Mote of Potential, matched on the word so a
-/// new tier is still counted.
-fn is_mote(item: &str) -> bool {
-    item.split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|w| w.eq_ignore_ascii_case("mote"))
-}
+use norrlog_core::crawl::{is_mote, mote_tier};
 
 /// What one log saw drop and die: its loot, what was left on corpses, and
 /// the deaths in its fights, each with the zone as the client labelled it.

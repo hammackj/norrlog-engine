@@ -1,0 +1,454 @@
+//! EverQuest Legends dungeon crawls: each run, the motes it gave, and the
+//! level it was run at.
+//!
+//! The client writes no line when a crawl begins, only when one is done:
+//!
+//! ```text
+//! Player Tharn creating instance The City of Mist 315.
+//! You have entered The City of Mist 4 (Refined).
+//! ...
+//! You have completed the Dungeon Crawl and earned reward loot!
+//! You looted a Mote of Major Potential from Reward Chest and stored it in your currency
+//! ```
+//!
+//! So a run is a stay in one instance, counted from the first time you enter
+//! it: leaving and coming back (a death, a trip to the bank) is the same run,
+//! and creating a new instance of the place starts another. A run is kept
+//! once the completion line is seen, and closes when you next leave its zone,
+//! so the reward chest's motes count. Motes looted outside the instance do
+//! not. A stay that never completes is not a crawl as far as the log can
+//! tell (instances are also made just to farm), and is not reported.
+
+use crate::event::{Event, LogEntry};
+use crate::zone::Zone;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const COMPLETED: &str = "You have completed the Dungeon Crawl";
+
+/// A stay left unfinished this long is forgotten rather than resumed.
+const STALE_SECONDS: i64 = 6 * 3600;
+
+/// One completed dungeon crawl.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrawlRun {
+    /// The place, with the mode and tier taken off.
+    pub zone: String,
+    /// What the client called the instance, tier and all.
+    pub label: String,
+    /// The tier: 0 for an instance with no tier marker.
+    pub difficulty: u8,
+    pub modifier: Option<String>,
+    /// When you first entered the instance.
+    pub started: i64,
+    /// When the completion line came.
+    pub completed: i64,
+    /// Your level when it completed, where it was known.
+    pub level: Option<u32>,
+    /// Motes looted in the instance, by name.
+    pub motes: BTreeMap<String, u64>,
+}
+
+impl CrawlRun {
+    pub fn total_motes(&self) -> u64 {
+        self.motes.values().sum()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Stay {
+    run: CrawlRun,
+    /// The last time anything happened in it, to forget an abandoned one.
+    seen: i64,
+    done: bool,
+}
+
+/// Follows instance stays and keeps the completed crawls.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CrawlTracker {
+    /// Stays not yet done, by the client's label.
+    open: BTreeMap<String, Stay>,
+    /// The label you are in now, if it is a stay being followed.
+    inside: Option<String>,
+    runs: Vec<CrawlRun>,
+}
+
+impl CrawlTracker {
+    pub fn new() -> CrawlTracker {
+        CrawlTracker::default()
+    }
+
+    /// Every completed run, oldest first. One still taking its reward is
+    /// included.
+    pub fn runs(&self) -> Vec<CrawlRun> {
+        let mut out = self.runs.clone();
+        if let Some(s) = self.inside.as_ref().and_then(|l| self.open.get(l)) {
+            if s.done {
+                out.push(s.run.clone());
+            }
+        }
+        out
+    }
+
+    /// One line. `level` is asked only when a crawl completes.
+    pub fn on_entry(&mut self, entry: &LogEntry, level: impl FnOnce() -> Option<u32>) {
+        let at = entry.timestamp;
+        match &entry.event {
+            Event::ZoneChange { zone } => self.on_zone(at, zone),
+            Event::Loot { item, quantity, .. } if is_mote(item) => {
+                if let Some(s) = self.inside.as_ref().and_then(|l| self.open.get_mut(l)) {
+                    *s.run.motes.entry(item.clone()).or_default() += *quantity;
+                    s.seen = at;
+                }
+            }
+            _ => {
+                let text = crate::alert::strip_timestamp(&entry.raw);
+                if text.starts_with(COMPLETED) {
+                    if let Some(s) = self.inside.as_ref().and_then(|l| self.open.get_mut(l)) {
+                        if !s.done {
+                            s.done = true;
+                            s.run.completed = at;
+                            s.run.level = level();
+                        }
+                        s.seen = at;
+                    }
+                } else if let Some(place) = created_instance(text) {
+                    // A new instance of the place: an unfinished stay there
+                    // was abandoned.
+                    let name = Zone::parse(&place).name;
+                    let gone: Vec<String> = self
+                        .open
+                        .iter()
+                        .filter(|(_, s)| s.run.zone.eq_ignore_ascii_case(&name))
+                        .map(|(l, _)| l.clone())
+                        .collect();
+                    for l in gone {
+                        self.close(&l);
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_zone(&mut self, at: i64, label: &str) {
+        if self.inside.as_deref() == Some(label) {
+            return;
+        }
+        // Leaving a completed run closes it.
+        if let Some(l) = self.inside.take() {
+            if self.open.get(&l).is_some_and(|s| s.done) {
+                self.close(&l);
+            }
+        }
+        self.open.retain(|_, s| at - s.seen < STALE_SECONDS);
+        let z = Zone::parse(label);
+        self.open.entry(label.to_string()).or_insert_with(|| Stay {
+            run: CrawlRun {
+                zone: z.name,
+                label: label.to_string(),
+                difficulty: z.difficulty,
+                modifier: z.modifier,
+                started: at,
+                completed: 0,
+                level: None,
+                motes: BTreeMap::new(),
+            },
+            seen: at,
+            done: false,
+        });
+        if let Some(s) = self.open.get_mut(label) {
+            s.seen = at;
+        }
+        self.inside = Some(label.to_string());
+    }
+
+    fn close(&mut self, label: &str) {
+        if let Some(s) = self.open.remove(label) {
+            if s.done {
+                self.runs.push(s.run);
+            }
+        }
+        if self.inside.as_deref() == Some(label) {
+            self.inside = None;
+        }
+    }
+}
+
+/// The place in "Player X creating instance <place> <n>.".
+fn created_instance(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("Player ")?;
+    let (_, place) = rest.split_once(" creating instance ")?;
+    let place = place.trim().trim_end_matches('.');
+    let place = match place.rsplit_once(' ') {
+        Some((p, n)) if n.chars().all(|c| c.is_ascii_digit()) => p,
+        _ => place,
+    };
+    Some(place.to_string())
+}
+
+/// Whether a looted item is a Mote of Potential, matched on the word so a
+/// new tier is still counted.
+pub fn is_mote(item: &str) -> bool {
+    item.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w.eq_ignore_ascii_case("mote"))
+}
+
+/// Rank a mote tier, so lists read in the order they are earned. The plain
+/// Mote of Potential sits after Lesser. Unknown adjectives sort last: a new
+/// tier is likelier high than low.
+pub fn mote_tier(name: &str) -> u8 {
+    let n = name.to_lowercase();
+    // "infinitesimal" before "infinite", which it contains.
+    const TIERS: [&str; 10] = [
+        "infinitesimal",
+        "minor",
+        "lesser",
+        "intermediate",
+        "greater",
+        "major",
+        "superior",
+        "grand",
+        "infinite",
+        "ascendant",
+    ];
+    for (i, tier) in TIERS.iter().enumerate() {
+        if n.contains(tier) {
+            return i as u8;
+        }
+    }
+    if n.contains("mote of potential") {
+        return 3;
+    }
+    u8::MAX
+}
+
+/// The level band a level falls in, of ten levels: 1–10, 11–20, …
+pub fn level_band(level: u32) -> (u32, u32) {
+    let low = level.saturating_sub(1) / 10 * 10 + 1;
+    (low, low + 9)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::Parser;
+
+    fn feed(t: &mut CrawlTracker, lines: &[&str], level: u32) {
+        let p = Parser::new("Tharn");
+        for l in lines {
+            if let Some(e) = p.parse_line(l) {
+                t.on_entry(&e, || Some(level));
+            }
+        }
+    }
+
+    const RUN: &[&str] = &[
+        "[Thu Dec 17 07:16:48 2026] Player Tharn creating instance The City of Mist 314.",
+        "[Thu Dec 17 07:17:07 2026] You have entered The City of Mist 4 (Refined).",
+        "[Thu Dec 17 07:17:30 2026] You looted a Mote of Minor Potential from a skeleton's corpse and stored it in your currency",
+        // Abandoned: a new instance of the place.
+        "[Thu Dec 17 07:17:58 2026] You have entered The City of Mist.",
+        "[Thu Dec 17 07:18:05 2026] Player Tharn creating instance The City of Mist 315.",
+        "[Thu Dec 17 07:18:24 2026] You have entered The City of Mist 4 (Refined).",
+        "[Thu Dec 17 07:30:00 2026] You looted a Mote of Major Potential from a skeleton's corpse and stored it in your currency",
+        // Out to bind and back: the same run.
+        "[Thu Dec 17 07:40:00 2026] You have entered The City of Mist.",
+        "[Thu Dec 17 07:41:00 2026] You looted a Mote of Minor Potential from a skeleton's corpse and stored it in your currency",
+        "[Thu Dec 17 07:45:00 2026] You have entered The City of Mist 4 (Refined).",
+        "[Thu Dec 17 08:12:38 2026] You have completed the Dungeon Crawl and earned reward loot!",
+        "[Thu Dec 17 08:12:39 2026] You looted a Mote of Major Potential from Reward Chest and stored it in your currency",
+        "[Thu Dec 17 08:12:39 2026] --You have looted 3 Mote of Lesser Potential from Reward Chest.--",
+        "[Thu Dec 17 08:19:34 2026] You have entered The City of Mist.",
+        "[Thu Dec 17 08:20:00 2026] You looted a Mote of Major Potential from a skeleton's corpse and stored it in your currency",
+    ];
+
+    #[test]
+    fn a_run_is_one_instance_from_entry_to_leaving_after_completion() {
+        let mut t = CrawlTracker::new();
+        feed(&mut t, RUN, 57);
+        let runs = t.runs();
+        assert_eq!(runs.len(), 1, "{runs:#?}");
+        let r = &runs[0];
+        assert_eq!(r.zone, "The City of Mist");
+        assert_eq!(r.difficulty, 4);
+        assert_eq!(r.level, Some(57));
+        assert_eq!(r.motes.get("Mote of Major Potential"), Some(&2));
+        assert_eq!(
+            r.motes.get("Mote of Minor Potential"),
+            None,
+            "the abandoned run's, and one outside"
+        );
+        assert_eq!(
+            r.total_motes(),
+            2 + r
+                .motes
+                .get("Mote of Lesser Potential")
+                .copied()
+                .unwrap_or(0)
+        );
+        assert_eq!(
+            r.completed - r.started,
+            (8 * 60 + 12) * 60 + 38 - ((7 * 60 + 18) * 60 + 24)
+        );
+    }
+
+    #[test]
+    fn a_run_still_taking_its_reward_is_shown_and_a_stay_never_completed_is_not() {
+        let mut t = CrawlTracker::new();
+        feed(&mut t, &RUN[..12], 57);
+        assert_eq!(t.runs().len(), 1);
+        let mut t = CrawlTracker::new();
+        feed(&mut t, &RUN[..7], 57);
+        assert!(t.runs().is_empty());
+    }
+
+    #[test]
+    fn tiers_and_bands() {
+        assert!(
+            mote_tier("Mote of Infinitesimal Potential") < mote_tier("Mote of Minor Potential")
+        );
+        assert!(mote_tier("Mote of Lesser Potential") < mote_tier("Mote of Potential"));
+        assert!(mote_tier("Mote of Potential") < mote_tier("Mote of Greater Potential"));
+        assert!(mote_tier("Mote of Grand Potential") < mote_tier("Mote of Infinite Potential"));
+        assert_eq!(level_band(1), (1, 10));
+        assert_eq!(level_band(10), (1, 10));
+        assert_eq!(level_band(57), (51, 60));
+        assert_eq!(
+            created_instance("Player Tharn creating instance Veeshan's Peak."),
+            Some("Veeshan's Peak".into())
+        );
+    }
+}
+
+/// Completed runs of one dungeon, at one tier, in one level band.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CrawlGroup {
+    pub zone: String,
+    pub difficulty: u8,
+    pub modifier: Option<String>,
+    /// The band, as 51 and 60; both 0 for runs whose level was not known.
+    pub level_low: u32,
+    pub level_high: u32,
+    pub runs: u32,
+    /// Motes per run, all tiers.
+    pub avg_motes: f64,
+    /// Motes per run by name, lowest tier first.
+    pub avg_by_tier: Vec<(String, f64)>,
+    /// The most and fewest motes one run gave.
+    pub best: u64,
+    pub worst: u64,
+    /// Minutes from entering to completing, per run.
+    pub avg_minutes: f64,
+    /// When the latest of them completed.
+    pub last: i64,
+}
+
+/// Group runs by dungeon, tier and level band: busiest dungeon first,
+/// then tier and band.
+pub fn summarize(runs: &[CrawlRun]) -> Vec<CrawlGroup> {
+    let mut groups: BTreeMap<(String, u8, u32), Vec<&CrawlRun>> = BTreeMap::new();
+    for r in runs {
+        let band = r.level.map_or(0, |l| level_band(l).0);
+        groups
+            .entry((r.zone.clone(), r.difficulty, band))
+            .or_default()
+            .push(r);
+    }
+    let mut per_zone: BTreeMap<String, u32> = BTreeMap::new();
+    for r in runs {
+        *per_zone.entry(r.zone.clone()).or_default() += 1;
+    }
+    let mut out: Vec<CrawlGroup> = groups
+        .into_iter()
+        .map(|((zone, difficulty, low), rs)| {
+            let n = rs.len() as f64;
+            let mut tiers: BTreeMap<String, u64> = BTreeMap::new();
+            for r in &rs {
+                for (m, c) in &r.motes {
+                    *tiers.entry(m.clone()).or_default() += c;
+                }
+            }
+            let mut avg_by_tier: Vec<(String, f64)> =
+                tiers.into_iter().map(|(m, c)| (m, c as f64 / n)).collect();
+            avg_by_tier.sort_by(|a, b| mote_tier(&a.0).cmp(&mote_tier(&b.0)).then(a.0.cmp(&b.0)));
+            let totals: Vec<u64> = rs.iter().map(|r| r.total_motes()).collect();
+            CrawlGroup {
+                modifier: rs.iter().rev().find_map(|r| r.modifier.clone()),
+                zone,
+                difficulty,
+                level_low: low,
+                level_high: if low == 0 { 0 } else { low + 9 },
+                runs: rs.len() as u32,
+                avg_motes: totals.iter().sum::<u64>() as f64 / n,
+                avg_by_tier,
+                best: totals.iter().copied().max().unwrap_or(0),
+                worst: totals.iter().copied().min().unwrap_or(0),
+                avg_minutes: rs
+                    .iter()
+                    .map(|r| (r.completed - r.started).max(0) as f64 / 60.0)
+                    .sum::<f64>()
+                    / n,
+                last: rs.iter().map(|r| r.completed).max().unwrap_or(0),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        per_zone[&b.zone]
+            .cmp(&per_zone[&a.zone])
+            .then(a.zone.cmp(&b.zone))
+            .then(b.difficulty.cmp(&a.difficulty))
+            .then(b.level_low.cmp(&a.level_low))
+    });
+    out
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    fn run(zone: &str, d: u8, level: Option<u32>, motes: u64, minutes: i64) -> CrawlRun {
+        CrawlRun {
+            zone: zone.into(),
+            label: zone.into(),
+            difficulty: d,
+            modifier: None,
+            started: 0,
+            completed: minutes * 60,
+            level,
+            motes: [("Mote of Major Potential".to_string(), motes)].into(),
+        }
+    }
+
+    #[test]
+    fn runs_group_by_dungeon_tier_and_band() {
+        let g = summarize(&[
+            run("Befallen", 4, Some(55), 4, 30),
+            run("Befallen", 4, Some(58), 2, 50),
+            run("Befallen", 4, Some(61), 9, 20),
+            run("Befallen", 2, Some(55), 1, 10),
+            run("Sebilis", 4, None, 3, 40),
+        ]);
+        let key: Vec<_> = g
+            .iter()
+            .map(|g| (g.zone.as_str(), g.difficulty, g.level_low, g.runs))
+            .collect();
+        assert_eq!(
+            key,
+            [
+                ("Befallen", 4, 61, 1),
+                ("Befallen", 4, 51, 2),
+                ("Befallen", 2, 51, 1),
+                ("Sebilis", 4, 0, 1)
+            ]
+        );
+        let b = &g[1];
+        assert_eq!(
+            (b.avg_motes, b.best, b.worst, b.avg_minutes),
+            (3.0, 4, 2, 40.0)
+        );
+        assert_eq!(
+            b.avg_by_tier,
+            [("Mote of Major Potential".to_string(), 3.0)]
+        );
+    }
+}

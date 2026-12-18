@@ -31,6 +31,7 @@ pub mod class_module;
 pub mod classlevel;
 pub mod coin;
 pub mod combat_text;
+pub mod crawl;
 pub mod encounter;
 pub mod event;
 pub mod game;

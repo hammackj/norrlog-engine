@@ -429,6 +429,7 @@ pub struct LootTally {
 // ---------------------------------------------------------------------------
 // Sky: `GET /api/sky`, the Plane of Sky quests (EverQuest Legends).
 
+pub use norrlog_core::crawl::{CrawlGroup, CrawlRun};
 pub use norrlog_core::skyquest::{
     BossKills, GiverLine, IslandProgress, SkyItemProgress, SkyQuestProgress, SkyReport,
 };
@@ -1308,4 +1309,15 @@ pub struct SearchReply {
     /// is not there.
     #[serde(default)]
     pub error: Option<String>,
+}
+
+/// `GET /api/crawls`: dungeon crawls run, grouped by dungeon, tier and level
+/// band, over the followed log and the character's other logs.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CrawlReport {
+    pub groups: Vec<CrawlGroup>,
+    /// Completed runs in all.
+    pub runs: u32,
+    /// Motes from them in all.
+    pub motes: u64,
 }

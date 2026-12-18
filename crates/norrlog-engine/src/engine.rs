@@ -392,6 +392,9 @@ pub struct Engine {
     /// The Plane of Sky quests: loot, hand-ins, kills and what givers said.
     #[serde(default = "norrlog_core::skyquest::SkyTracker::new")]
     sky: norrlog_core::skyquest::SkyTracker,
+    /// Dungeon crawls: each completed run and its motes.
+    #[serde(default)]
+    crawls: norrlog_core::crawl::CrawlTracker,
     player: String,
     last_timestamp: i64,
     /// When the current play session began.
@@ -551,6 +554,7 @@ impl Engine {
             coin: Default::default(),
             session_motes: Default::default(),
             sky: norrlog_core::skyquest::SkyTracker::new(),
+            crawls: norrlog_core::crawl::CrawlTracker::new(),
             // Hand-made state that nothing can regenerate, so it sits with the
             // buff marks in the config directory rather than beside the
             // rebuildable database. See [`Engine::with_settings_dir`].
