@@ -55,10 +55,10 @@ use crate::class::Class;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Legends' level cap, the default. A class here stops emitting level-up
-/// messages entirely. The tracker holds its own cap, from the game's
+/// Legends' level cap, the default: 55 since December 2026, when it was
+/// raised from 50. A class here stops emitting level-up messages entirely. The tracker holds its own cap, from the game's
 /// [`crate::profile::Profile`]; see [`ClassLevelTracker::with_cap`].
-pub const LEVEL_CAP: u32 = 50;
+pub const LEVEL_CAP: u32 = 55;
 
 /// Level every class sits at until it is played.
 ///
@@ -150,7 +150,7 @@ pub struct ClassLevelReport {
     pub effective: Option<u32>,
     /// Level-ups seen but not attributable to a class.
     pub unattributed: usize,
-    /// The game's level cap (50 Legends, 130 live EverQuest), so a client
+    /// The game's level cap (55 Legends, 130 live EverQuest), so a client
     /// bounds its level inputs and capped readouts by the game it is
     /// showing. Reports from older daemons lack it and read as Legends'.
     #[serde(default = "legends_cap")]
@@ -641,6 +641,20 @@ impl ClassLevelTracker {
 mod tests {
     use super::*;
 
+    /// These were written from play when Legends' cap was 50, which is what
+    /// their levels mean: a class at 50 here is a capped one.
+    fn at_50() -> ClassLevelTracker {
+        ClassLevelTracker::with_cap(50)
+    }
+
+    #[test]
+    fn legends_caps_at_55() {
+        let mut t = ClassLevelTracker::new();
+        assert_eq!(t.cap(), 55);
+        t.on_who(100, 50, &[Class::Warrior]);
+        assert!(!t.is_capped(Class::Warrior), "50 is no longer the top");
+    }
+
     /// The bug this module's baseline caused, from the player's own report:
     /// "im level 3 and it says im level 10".
     ///
@@ -650,7 +664,7 @@ mod tests {
     /// evidence could dislodge it.
     #[test]
     fn a_new_character_is_not_floored_at_the_baseline() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let loadout = [Class::Warrior];
         t.note_loadout(0, &loadout);
         assert_eq!(
@@ -671,7 +685,7 @@ mod tests {
     /// was -- but it still said 21.
     #[test]
     fn a_ding_that_cannot_be_attributed_still_states_the_level() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let loadout = [Class::Ranger, Class::Rogue, Class::Necromancer];
         t.note_loadout(0, &loadout);
         t.on_who(100, 20, &loadout);
@@ -690,7 +704,7 @@ mod tests {
     /// away for being a smaller number than a guess.
     #[test]
     fn who_below_the_baseline_is_believed() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let loadout = [Class::Warrior, Class::Bard];
         t.on_who(100, 3, &loadout);
         assert_eq!(t.level_of(Class::Warrior), Some(3));
@@ -705,7 +719,7 @@ mod tests {
     /// so a stale one cannot pull a class back down.
     #[test]
     fn one_reading_does_not_lower_another() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let loadout = [Class::Warrior, Class::Bard, Class::Shaman];
         t.note_loadout(0, &loadout);
         t.on_achievement(100, "Warrior's Combat Proficiency, Level 50");
@@ -723,7 +737,7 @@ mod tests {
     /// character it says which class earned a gain to 11.
     #[test]
     fn the_baseline_still_sharpens_attribution() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let loadout = [Class::Warrior, Class::Bard, Class::Shaman];
         t.note_loadout(0, &loadout);
         t.on_achievement(100, "Warrior's Combat Proficiency, Level 50");
@@ -741,7 +755,7 @@ mod tests {
     /// de-levelled twice.
     #[test]
     fn a_swap_does_not_look_like_going_backwards() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let main = [Class::Warrior, Class::Bard, Class::Druid];
         t.note_loadout(0, &main);
         t.on_achievement(100, "Druid's Combat Proficiency, Level 50");
@@ -779,7 +793,7 @@ mod tests {
     /// level it is.
     #[test]
     fn a_capped_class_is_known_only_from_its_achievement() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         assert_eq!(
             t.on_achievement(100, "Druid's Combat Proficiency, Level 50"),
             Some((Class::Druid, 50))
@@ -794,7 +808,7 @@ mod tests {
     /// classes capped. It names the shaman's level, and must not touch theirs.
     #[test]
     fn who_names_the_lowest_class_not_the_first() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let load = [Class::Warrior, Class::Bard, Class::Shaman];
         t.on_achievement(100, "Warrior's Combat Proficiency, Level 50");
         t.on_achievement(110, "Bard's Casting Proficiency, Level 50");
@@ -809,7 +823,7 @@ mod tests {
     /// 8, not that both are.
     #[test]
     fn who_with_nothing_known_records_a_floor() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let load = [Class::Warrior, Class::Enchanter];
         t.on_who(100, 14, &load);
         assert_eq!(t.level_of(Class::Warrior), Some(14));
@@ -826,7 +840,7 @@ mod tests {
     /// /who only ever reports the lowest of three.
     #[test]
     fn a_stated_level_beats_every_inference() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let load = [Class::Warrior, Class::Bard, Class::Shaman];
         t.set_stated(Class::Warrior, 50, 100);
         t.set_stated(Class::Bard, 50, 100);
@@ -846,7 +860,7 @@ mod tests {
     /// 10 acquired a level of 12 from an ambiguous early gain.
     #[test]
     fn a_statement_overrules_older_evidence_but_not_newer() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let load = [Class::Warrior, Class::Enchanter];
         t.set_stated(Class::Enchanter, 10, 1000);
         // Replaying history cannot raise it.
@@ -861,7 +875,7 @@ mod tests {
     /// several classes are below the cap.
     #[test]
     fn a_level_up_goes_to_the_class_one_below_it() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let load = [Class::Warrior, Class::Bard, Class::Berserker];
         t.set_stated(Class::Warrior, 50, 0);
         t.set_stated(Class::Bard, 22, 0);
@@ -877,7 +891,7 @@ mod tests {
     /// attribution is worse than none: it sticks.
     #[test]
     fn an_ambiguous_level_up_is_not_attributed() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let load = [Class::Warrior, Class::Rogue, Class::Monk];
         t.note_loadout(0, &load);
         // Nothing sits at 19, and all three are plausible under the loose
@@ -895,7 +909,7 @@ mod tests {
     /// settled the moment later evidence rules the other candidates out.
     #[test]
     fn evidence_resolves_a_backlog_retrospectively() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let load = [Class::Warrior, Class::Bard, Class::Shaman];
         t.note_loadout(100, &load);
         assert_eq!(t.on_level_up(200, 11, &load), None, "any of the three");
@@ -914,7 +928,7 @@ mod tests {
     /// A floor from day one must not survive as the answer.
     #[test]
     fn a_later_who_raises_a_stale_floor() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         t.on_who(100, 12, &[Class::Warrior, Class::Enchanter]);
         assert_eq!(t.level_of(Class::Warrior), Some(12));
         t.on_who(200, 28, &[Class::Warrior, Class::Bard, Class::Shaman]);
@@ -925,7 +939,7 @@ mod tests {
     /// A stronger source is never undone by a weaker one.
     #[test]
     fn evidence_quality_is_respected() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let load = [Class::Druid, Class::Warrior, Class::Bard];
         t.on_who(100, 50, &load);
         // A level-up cannot demote what /who established.
@@ -937,7 +951,7 @@ mod tests {
     /// outgoing class's level as if it were the new one's.
     #[test]
     fn a_swap_without_evidence_asks_for_a_who() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         let before = [Class::Warrior, Class::Bard, Class::Druid];
         t.on_who(100, 50, &before);
         t.on_achievement(110, "Bard's Casting Proficiency, Level 50");
@@ -965,7 +979,7 @@ mod tests {
     /// Stated here so the prose and the enum cannot drift apart.
     #[test]
     fn a_reincarnation_is_the_one_way_down_but_not_past_a_later_statement() {
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         t.on_who(100, 50, &[Class::Warrior, Class::Bard, Class::Shaman]);
         t.set_stated(Class::Bard, 50, 300);
         t.on_reincarnation(200, Class::Warrior);
@@ -983,7 +997,7 @@ mod tests {
     #[test]
     fn a_reincarnated_trio_levels_together() {
         let trio = [Class::ShadowKnight, Class::Monk, Class::Shaman];
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         t.on_who(100, 50, &trio);
         for c in trio {
             t.on_reincarnation(200, c);
@@ -995,7 +1009,7 @@ mod tests {
         }
         assert_eq!(t.unattributed(), 0);
         // Classes not reset together are still nobody's when tied.
-        let mut t = ClassLevelTracker::new();
+        let mut t = at_50();
         t.on_who(100, 20, &[Class::Warrior, Class::Bard]);
         assert_eq!(t.on_level_up(300, 21, &[Class::Warrior, Class::Bard]), None);
     }

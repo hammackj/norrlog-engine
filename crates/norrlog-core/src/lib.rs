@@ -38,6 +38,7 @@ pub mod game;
 pub mod inventory;
 pub mod items;
 pub mod lines;
+pub mod lockout;
 pub mod on_others;
 pub mod parser;
 pub mod procs;

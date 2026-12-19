@@ -186,11 +186,29 @@ fn created_instance(text: &str) -> Option<String> {
     Some(place.to_string())
 }
 
-/// Whether a looted item is a Mote of Potential, matched on the word so a
-/// new tier is still counted.
+/// Whether a looted item is a Mote of Potential, or a Fragment of one
+/// ("Fragment of Major Potential", from reward chests and raid bosses),
+/// matched on the words so a new tier is still counted.
 pub fn is_mote(item: &str) -> bool {
-    item.split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|w| w.eq_ignore_ascii_case("mote"))
+    let lower = item.trim().to_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == "mote")
+        || (lower.starts_with("fragment of ") && lower.ends_with(" potential"))
+}
+
+/// Whether a mote is a Fragment rather than a whole Mote.
+pub fn is_fragment(item: &str) -> bool {
+    item.trim().to_lowercase().starts_with("fragment of ")
+}
+
+/// Order two motes for a list: by tier, a tier's fragments after its
+/// motes, then by name.
+pub fn mote_order(a: &str, b: &str) -> std::cmp::Ordering {
+    mote_tier(a)
+        .cmp(&mote_tier(b))
+        .then(is_fragment(a).cmp(&is_fragment(b)))
+        .then(a.cmp(b))
 }
 
 /// Rank a mote tier, so lists read in the order they are earned. The plain
@@ -216,7 +234,7 @@ pub fn mote_tier(name: &str) -> u8 {
             return i as u8;
         }
     }
-    if n.contains("mote of potential") {
+    if n.contains("mote of potential") || n.contains("fragment of potential") {
         return 3;
     }
     u8::MAX
@@ -328,6 +346,14 @@ mod tests {
         assert!(mote_tier("Mote of Lesser Potential") < mote_tier("Mote of Potential"));
         assert!(mote_tier("Mote of Potential") < mote_tier("Mote of Greater Potential"));
         assert!(mote_tier("Mote of Grand Potential") < mote_tier("Mote of Infinite Potential"));
+        assert!(is_mote("Fragment of Major Potential"));
+        assert!(!is_mote("Pearlescent Fragment"));
+        assert!(!is_mote("Fragment of the Void"));
+        assert_eq!(
+            mote_order("Fragment of Major Potential", "Mote of Major Potential"),
+            std::cmp::Ordering::Greater
+        );
+        assert!(mote_tier("Fragment of Potential") == mote_tier("Mote of Potential"));
         assert_eq!(level_band(1), (1, 10));
         assert_eq!(level_band(10), (1, 10));
         assert_eq!(level_band(57), (51, 60));
@@ -393,7 +419,7 @@ pub fn summarize(runs: &[CrawlRun]) -> Vec<CrawlGroup> {
             }
             let mut avg_by_tier: Vec<(String, f64)> =
                 tiers.into_iter().map(|(m, c)| (m, c as f64 / n)).collect();
-            avg_by_tier.sort_by(|a, b| mote_tier(&a.0).cmp(&mote_tier(&b.0)).then(a.0.cmp(&b.0)));
+            avg_by_tier.sort_by(|a, b| mote_order(&a.0, &b.0));
             let totals: Vec<u64> = rs.iter().map(|r| r.total_motes()).collect();
             CrawlGroup {
                 modifier: rs.iter().rev().find_map(|r| r.modifier.clone()),

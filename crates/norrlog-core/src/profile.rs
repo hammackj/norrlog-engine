@@ -46,7 +46,7 @@ pub struct Profile {
 
 const LEGENDS: Profile = Profile {
     game: Game::EverQuestLegends,
-    level_cap: 50,
+    level_cap: 55,
     class_slots: 3,
     unplayed_level: Some(10),
     buff_overrun: None,
@@ -80,7 +80,7 @@ mod tests {
     fn an_unknown_game_reads_as_legends_but_keeps_its_tag() {
         let p = profile(Game::Unknown);
         assert_eq!(p.game, Game::Unknown);
-        assert_eq!((p.level_cap, p.class_slots), (50, 3));
+        assert_eq!((p.level_cap, p.class_slots), (55, 3));
     }
 
     #[test]

@@ -33,7 +33,12 @@ impl Engine {
             self.encounters.len(),
             coin,
             self.sky.turn_in_log().len(),
-        ) + &format!(":{}:{}", self.crawls.runs().len(), self.level_log.len())
+        ) + &format!(
+            ":{}:{}:{}",
+            self.crawls.runs().len(),
+            self.level_log.len(),
+            self.lockouts.size()
+        )
     }
 
     /// What this log saw drop, taken or left, with where, and the deaths in
@@ -132,6 +137,27 @@ impl Engine {
         }
     }
 
+    /// Raid kills, void rewards and their tasks, as this log saw them.
+    pub fn lockouts(&self) -> &norrlog_core::lockout::LockoutTracker {
+        &self.lockouts
+    }
+
+    /// The lockout grid as of `now` (on the log's clock), over this log and
+    /// `others` (the character's other logs' trackers).
+    pub fn lockout_report(
+        &self,
+        now: i64,
+        others: &[&norrlog_core::lockout::LockoutTracker],
+    ) -> norrlog_core::lockout::LockoutReport {
+        let mut all = self.lockouts.clone();
+        for o in others {
+            all.merge(o);
+        }
+        let mut r = all.report(now);
+        r.current_build = self.build_label(now);
+        r
+    }
+
     /// Every dungeon crawl this log saw completed, oldest first.
     pub fn crawl_runs(&self) -> Vec<norrlog_core::crawl::CrawlRun> {
         self.crawls.runs()
@@ -144,7 +170,7 @@ impl Engine {
             .iter()
             .map(|(k, n)| (k.clone(), *n))
             .collect();
-        v.sort_by(|a, b| mote_tier(&a.0).cmp(&mote_tier(&b.0)).then(a.0.cmp(&b.0)));
+        v.sort_by(|a, b| norrlog_core::crawl::mote_order(&a.0, &b.0));
         let total = v.iter().map(|(_, n)| n).sum();
         (v, total)
     }
@@ -211,6 +237,9 @@ impl Engine {
                 npc,
             } => self.sky.on_offer(npc, item, *quantity),
             Event::TradeComplete { npc } => self.sky.on_trade_complete(at, npc),
+            Event::ItemGranted { item } => self.lockouts.on_item_granted(at, item),
+            Event::TaskAssigned { task } => self.lockouts.on_task_assigned(at, task),
+            Event::TaskUpdated { task } => self.lockouts.on_task_updated(at, task),
             _ => {}
         }
     }
@@ -227,7 +256,7 @@ pub struct LeftRecord {
     pub source: Option<String>,
 }
 
-use norrlog_core::crawl::{is_mote, mote_tier};
+use norrlog_core::crawl::is_mote;
 
 /// What one log saw drop and die: its loot, what was left on corpses, and
 /// the deaths in its fights, each with the zone as the client labelled it.

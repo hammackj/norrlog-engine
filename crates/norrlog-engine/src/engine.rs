@@ -397,6 +397,9 @@ pub struct Engine {
     /// The Plane of Sky quests: loot, hand-ins, kills and what givers said.
     #[serde(default = "norrlog_core::skyquest::SkyTracker::new")]
     sky: norrlog_core::skyquest::SkyTracker,
+    /// Raid kills, void rewards and their tasks: the lockout grid.
+    #[serde(default)]
+    lockouts: norrlog_core::lockout::LockoutTracker,
     /// Dungeon crawls: each completed run and its motes.
     #[serde(default)]
     crawls: norrlog_core::crawl::CrawlTracker,
@@ -561,6 +564,7 @@ impl Engine {
             level_log: Vec::new(),
             sky: norrlog_core::skyquest::SkyTracker::new(),
             crawls: norrlog_core::crawl::CrawlTracker::new(),
+            lockouts: norrlog_core::lockout::LockoutTracker::new(),
             // Hand-made state that nothing can regenerate, so it sits with the
             // buff marks in the config directory rather than beside the
             // rebuildable database. See [`Engine::with_settings_dir`].

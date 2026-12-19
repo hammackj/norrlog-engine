@@ -21,8 +21,7 @@ mod timestamp;
 
 use events::Caps;
 use rules::*;
-#[cfg(test)]
-use timestamp::days_from_civil;
+pub(crate) use timestamp::days_from_civil;
 pub use timestamp::split_timestamp;
 
 /// Parses raw log lines. Holds the logging character's name so `You` can be

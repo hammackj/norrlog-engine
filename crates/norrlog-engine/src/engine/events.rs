@@ -178,6 +178,9 @@ impl Engine {
                 // A Sky island's named is routinely finished by a charmed
                 // pet, so it is counted on participation too.
                 self.sky.on_kill(entry.timestamp, &name);
+                // A raid's lockout, at the tier of the zone it died in.
+                self.lockouts
+                    .on_kill(entry.timestamp, &name, self.tracker.current_zone());
                 // Only raid targets. "Something died" is every other line
                 // in the log and would make the alert worthless.
                 if norrlog_core::alert::raid_target(&name).is_some() {
