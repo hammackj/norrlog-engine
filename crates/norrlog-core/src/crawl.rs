@@ -375,7 +375,8 @@ pub struct CrawlGroup {
     pub zone: String,
     pub difficulty: u8,
     pub modifier: Option<String>,
-    /// The band, as 51 and 60; both 0 for runs whose level was not known.
+    /// The lowest and highest level the runs were done at; both 0 when
+    /// none was known. Runs are not split by level.
     pub level_low: u32,
     pub level_high: u32,
     pub runs: u32,
@@ -392,14 +393,13 @@ pub struct CrawlGroup {
     pub last: i64,
 }
 
-/// Group runs by dungeon, tier and level band: busiest dungeon first,
-/// then tier and band.
+/// Group runs by dungeon and tier: busiest dungeon first, then the
+/// highest tier.
 pub fn summarize(runs: &[CrawlRun]) -> Vec<CrawlGroup> {
-    let mut groups: BTreeMap<(String, u8, u32), Vec<&CrawlRun>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, u8), Vec<&CrawlRun>> = BTreeMap::new();
     for r in runs {
-        let band = r.level.map_or(0, |l| level_band(l).0);
         groups
-            .entry((r.zone.clone(), r.difficulty, band))
+            .entry((r.zone.clone(), r.difficulty))
             .or_default()
             .push(r);
     }
@@ -409,7 +409,7 @@ pub fn summarize(runs: &[CrawlRun]) -> Vec<CrawlGroup> {
     }
     let mut out: Vec<CrawlGroup> = groups
         .into_iter()
-        .map(|((zone, difficulty, low), rs)| {
+        .map(|((zone, difficulty), rs)| {
             let n = rs.len() as f64;
             let mut tiers: BTreeMap<String, u64> = BTreeMap::new();
             for r in &rs {
@@ -425,8 +425,8 @@ pub fn summarize(runs: &[CrawlRun]) -> Vec<CrawlGroup> {
                 modifier: rs.iter().rev().find_map(|r| r.modifier.clone()),
                 zone,
                 difficulty,
-                level_low: low,
-                level_high: if low == 0 { 0 } else { low + 9 },
+                level_low: rs.iter().filter_map(|r| r.level).min().unwrap_or(0),
+                level_high: rs.iter().filter_map(|r| r.level).max().unwrap_or(0),
                 runs: rs.len() as u32,
                 avg_motes: totals.iter().sum::<u64>() as f64 / n,
                 avg_by_tier,
@@ -446,7 +446,6 @@ pub fn summarize(runs: &[CrawlRun]) -> Vec<CrawlGroup> {
             .cmp(&per_zone[&a.zone])
             .then(a.zone.cmp(&b.zone))
             .then(b.difficulty.cmp(&a.difficulty))
-            .then(b.level_low.cmp(&a.level_low))
     });
     out
 }
@@ -469,35 +468,42 @@ mod summary_tests {
     }
 
     #[test]
-    fn runs_group_by_dungeon_tier_and_band() {
+    fn runs_group_by_dungeon_and_tier_whatever_the_level() {
         let g = summarize(&[
             run("Befallen", 4, Some(55), 4, 30),
             run("Befallen", 4, Some(58), 2, 50),
-            run("Befallen", 4, Some(61), 9, 20),
+            run("Befallen", 4, Some(41), 9, 10),
             run("Befallen", 2, Some(55), 1, 10),
             run("Sebilis", 4, None, 3, 40),
         ]);
         let key: Vec<_> = g
             .iter()
-            .map(|g| (g.zone.as_str(), g.difficulty, g.level_low, g.runs))
+            .map(|g| {
+                (
+                    g.zone.as_str(),
+                    g.difficulty,
+                    g.level_low,
+                    g.level_high,
+                    g.runs,
+                )
+            })
             .collect();
         assert_eq!(
             key,
             [
-                ("Befallen", 4, 61, 1),
-                ("Befallen", 4, 51, 2),
-                ("Befallen", 2, 51, 1),
-                ("Sebilis", 4, 0, 1)
+                ("Befallen", 4, 41, 58, 3),
+                ("Befallen", 2, 55, 55, 1),
+                ("Sebilis", 4, 0, 0, 1)
             ]
         );
-        let b = &g[1];
+        let b = &g[0];
         assert_eq!(
             (b.avg_motes, b.best, b.worst, b.avg_minutes),
-            (3.0, 4, 2, 40.0)
+            (5.0, 9, 2, 30.0)
         );
         assert_eq!(
             b.avg_by_tier,
-            [("Mote of Major Potential".to_string(), 3.0)]
+            [("Mote of Major Potential".to_string(), 5.0)]
         );
     }
 }
