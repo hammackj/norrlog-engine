@@ -186,6 +186,45 @@ fn created_instance(text: &str) -> Option<String> {
     Some(place.to_string())
 }
 
+/// The classic dungeons whose crawls count toward the weekly dungeon
+/// reincarnation token ([`crate::lockout::REINCARNATION_TOKEN`]), as the
+/// players name them, and the words of the zone names that are them.
+pub const REINCARNATION_DUNGEONS: &[(&str, &[&str])] = &[
+    ("Guk", &["guk"]),
+    ("Sol B", &["nagafen's lair"]),
+    ("Permafrost", &["permafrost"]),
+    ("Kedge Keep", &["kedge keep"]),
+    ("Fear", &["plane of fear"]),
+    ("Hate", &["plane of hate"]),
+    ("The Hole", &["the hole"]),
+];
+
+/// Which reincarnation dungeon a crawl's zone is, if any.
+pub fn reincarnation_dungeon(zone: &str) -> Option<&'static str> {
+    let lower = zone.to_lowercase();
+    REINCARNATION_DUNGEONS
+        .iter()
+        .find(|(_, words)| words.iter().any(|w| lower.contains(w)))
+        .map(|(name, _)| *name)
+}
+
+/// This week's dungeon crawls toward the reincarnation token: each run in
+/// a reincarnation dungeon completed since `week_start`, any tier.
+pub fn reincarnation(runs: &[CrawlRun], week_start: i64) -> crate::lockout::Reincarnation {
+    let steps = runs
+        .iter()
+        .filter(|r| r.completed >= week_start)
+        .filter_map(|r| {
+            Some(crate::lockout::ReincarnationStep {
+                what: reincarnation_dungeon(&r.zone)?.to_string(),
+                difficulty: r.difficulty,
+                at: r.completed,
+            })
+        })
+        .collect();
+    crate::lockout::Reincarnation::new("dungeon", steps)
+}
+
 /// Whether a looted item is a Mote of Potential, or a Fragment of one
 /// ("Fragment of Major Potential", from reward chests and raid bosses),
 /// matched on the words so a new tier is still counted.
@@ -297,6 +336,40 @@ mod tests {
         "[Thu Dec 17 08:19:34 2026] You have entered The City of Mist.",
         "[Thu Dec 17 08:20:00 2026] You looted a Mote of Major Potential from a skeleton's corpse and stored it in your currency",
     ];
+
+    #[test]
+    fn the_reincarnation_dungeons_count_this_week_at_any_tier() {
+        let run = |zone: &str, difficulty: u8, completed: i64| CrawlRun {
+            zone: zone.into(),
+            label: zone.into(),
+            difficulty,
+            modifier: None,
+            started: completed - 600,
+            completed,
+            level: None,
+            motes: BTreeMap::new(),
+        };
+        let runs = [
+            run("The Ruins of Old Guk", 1, 1_000),
+            run("Nagafen's Lair", 4, 2_000),
+            run("The Permafrost Caverns", 2, 3_000),
+            run("The Plane of Hate", 4, 4_000),
+            run("Befallen", 4, 5_000),
+            run("Kedge Keep", 3, 100),
+        ];
+        let r = reincarnation(&runs, 500);
+        assert_eq!(r.kind, "dungeon");
+        assert_eq!(
+            (r.done, r.goal),
+            (4, 5),
+            "Befallen does not count, last week's Kedge neither"
+        );
+        let names: Vec<&str> = r.steps.iter().map(|s| s.what.as_str()).collect();
+        assert_eq!(names, ["Guk", "Sol B", "Permafrost", "Hate"]);
+        assert_eq!(reincarnation_dungeon("The Plane of Fear"), Some("Fear"));
+        assert_eq!(reincarnation_dungeon("The Hole"), Some("The Hole"));
+        assert_eq!(reincarnation_dungeon("Solusek's Eye"), None);
+    }
 
     #[test]
     fn a_run_is_one_instance_from_entry_to_leaving_after_completion() {

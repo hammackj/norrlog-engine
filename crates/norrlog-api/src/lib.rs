@@ -431,7 +431,9 @@ pub struct LootTally {
 
 pub use norrlog_core::crawl::{CrawlGroup, CrawlRun};
 /// `GET /api/lockouts`: the raid grid by tier, and the weekly void rewards.
-pub use norrlog_core::lockout::{LockoutCell, LockoutReport, VoidCurrency, VoidGrant, VoidTask};
+pub use norrlog_core::lockout::{
+    LockoutCell, LockoutReport, Reincarnation, ReincarnationStep, VoidCurrency, VoidGrant, VoidTask,
+};
 pub use norrlog_core::skyquest::{
     BossKills, GiverLine, IslandProgress, SkyItemProgress, SkyQuestProgress, SkyReport,
 };

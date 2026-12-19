@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Reincarnation tokens' weekly progress** (`LockoutReport.reincarnation`):
+  five crawls a week in the classic dungeons (`crawl::REINCARNATION_DUNGEONS`,
+  `crawl::reincarnation`), five classic raids, five Kunark raids, each a
+  raid at a tier counted once a week. `REINCARNATION_TOKEN` names the item;
+  `reincarnation_tokens` holds what an inventory dump says is held.
+
 ## 0.6.0 (2026-12-19)
 
 - **Loot, coin, motes and the Plane of Sky are tracked again.** Drops,

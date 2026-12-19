@@ -19,6 +19,7 @@
 
 use crate::parser::days_from_civil;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Difficulty tiers, 0 (base) through 4.
 pub const MAX_DIFFICULTY: u8 = 4;
@@ -239,6 +240,59 @@ pub struct LockoutReport {
     /// raids' reward. Same shape as `void_currency`.
     #[serde(default)]
     pub void_fragment: VoidCurrency,
+    /// This week's way to each reincarnation token: the dungeon crawls
+    /// (filled in by the caller, which has the crawl runs), the classic
+    /// raids and the Kunark raids.
+    #[serde(default)]
+    pub reincarnation: Vec<Reincarnation>,
+    /// [`REINCARNATION_TOKEN`]s held, by the newest inventory dump, where
+    /// the caller found one.
+    #[serde(default)]
+    pub reincarnation_tokens: Option<u32>,
+}
+
+/// What a week's [`REINCARNATION_GOAL`] completions earn. The log has no
+/// line for it, nor for the task that counts toward it, so far as it has
+/// been seen: an `/outputfile inventory` dump is where it shows.
+pub const REINCARNATION_TOKEN: &str = "Void-Touched Reincarnation Token";
+
+/// Completions a week, of one kind, for a reincarnation token: five dungeon
+/// crawls in the classic dungeons ([`crate::crawl::reincarnation_dungeon`]),
+/// or five raids of one era.
+pub const REINCARNATION_GOAL: u32 = 5;
+
+/// One kind's count toward a reincarnation token this week.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reincarnation {
+    /// `dungeon`, `classic` or `kunark`.
+    pub kind: String,
+    /// Completions this week; past the goal still counts up.
+    pub done: u32,
+    pub goal: u32,
+    /// What counted, oldest first.
+    pub steps: Vec<ReincarnationStep>,
+}
+
+/// One completion that counted toward a reincarnation token.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReincarnationStep {
+    /// The dungeon or the raid.
+    pub what: String,
+    pub difficulty: u8,
+    pub at: i64,
+}
+
+impl Reincarnation {
+    /// `kind`'s count from its completions this week, in any order.
+    pub fn new(kind: &str, mut steps: Vec<ReincarnationStep>) -> Reincarnation {
+        steps.sort_by_key(|s| s.at);
+        Reincarnation {
+            kind: kind.to_string(),
+            done: u32::try_from(steps.len()).unwrap_or(u32::MAX),
+            goal: REINCARNATION_GOAL,
+            steps,
+        }
+    }
 }
 
 /// The reward currency the void bosses hand out, and how many a week you can
@@ -557,7 +611,6 @@ impl LockoutTracker {
     /// Kills the labeller cannot place are grouped under "unknown" rather
     /// than being attributed to whatever the character happens to be now.
     pub fn builds(&self, label: &dyn Fn(i64) -> String) -> Vec<BuildRecord> {
-        use std::collections::HashMap;
         let mut by_build: HashMap<String, HashMap<(String, u8), BuildClear>> = HashMap::new();
         for k in &self.kills {
             let build = match label(k.timestamp) {
@@ -671,7 +724,37 @@ impl LockoutTracker {
             current_build: String::new(),
             void_currency: self.void_currency(ws),
             void_fragment: self.void_fragment(ws),
+            reincarnation: vec![
+                Reincarnation::new("classic", self.raids_cleared(ws, false)),
+                Reincarnation::new("kunark", self.raids_cleared(ws, true)),
+            ],
+            reincarnation_tokens: None,
         }
+    }
+
+    /// Each raid at each tier cleared since `since`, at its first kill:
+    /// a raid on its weekly lockout counts once a week, however often it
+    /// is killed again.
+    fn raids_cleared(&self, since: i64, kunark: bool) -> Vec<ReincarnationStep> {
+        let mut first: HashMap<(&str, u8), i64> = HashMap::new();
+        for k in self
+            .kills
+            .iter()
+            .filter(|k| k.timestamp >= since && is_kunark(&k.boss) == kunark)
+        {
+            let at = first
+                .entry((k.boss.as_str(), k.difficulty))
+                .or_insert(k.timestamp);
+            *at = (*at).min(k.timestamp);
+        }
+        first
+            .into_iter()
+            .map(|((boss, difficulty), at)| ReincarnationStep {
+                what: boss.to_string(),
+                difficulty,
+                at,
+            })
+            .collect()
     }
 
     /// Note a [`VOID_CURRENCY`] grant.
@@ -1389,5 +1472,42 @@ mod tests {
         let r = a.report(TUE_RESET + 300);
         assert_eq!(r.weekly_cleared, 2);
         assert_eq!(r.void_currency.earned_this_week, 1);
+    }
+
+    /// A raid at a tier counts once toward its era's reincarnation token,
+    /// however often it is killed that week; last week's kills do not.
+    #[test]
+    fn each_era_s_raids_count_toward_their_own_reincarnation_token() {
+        let mut t = LockoutTracker::new();
+        let nag = Some("Nagafen's Lair 4 (Refined)");
+        t.on_kill(
+            TUE_RESET - 100,
+            "Lady Vox",
+            Some("Permafrost Keep 4 (Refined)"),
+        );
+        t.on_kill(TUE_RESET + 100, "Lord Nagafen", nag);
+        t.on_kill(TUE_RESET + 200, "Lord Nagafen", nag);
+        t.on_kill(
+            TUE_RESET + 300,
+            "Lord Nagafen",
+            Some("Nagafen's Lair 1 (Awakened)"),
+        );
+        t.on_kill(TUE_RESET + 400, "Trakanon", Some("Sebilis 4 (Refined)"));
+        let r = t.report(TUE_RESET + 500);
+        let classic = r
+            .reincarnation
+            .iter()
+            .find(|x| x.kind == "classic")
+            .unwrap();
+        let kunark = r.reincarnation.iter().find(|x| x.kind == "kunark").unwrap();
+        assert_eq!((classic.done, classic.goal), (2, REINCARNATION_GOAL));
+        assert_eq!(
+            (classic.steps[0].difficulty, classic.steps[0].at),
+            (4, TUE_RESET + 100)
+        );
+        assert_eq!(
+            (kunark.done, kunark.steps[0].what.as_str()),
+            (1, "Trakanon")
+        );
     }
 }
