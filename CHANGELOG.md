@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (2026-12-18)
+## 0.6.0 (2026-12-19)
 
 - **Loot, coin, motes and the Plane of Sky are tracked again.** Drops,
   loot taken and left, coin, Legends motes and Sky turn-ins come back
