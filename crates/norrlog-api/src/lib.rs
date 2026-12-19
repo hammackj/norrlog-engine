@@ -1313,8 +1313,8 @@ pub struct SearchReply {
     pub error: Option<String>,
 }
 
-/// `GET /api/crawls`: dungeon crawls run, grouped by dungeon, tier and level
-/// band, over the followed log and the character's other logs.
+/// `GET /api/crawls`: dungeon crawls run, grouped by dungeon and tier, over
+/// the followed log and the character's other logs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CrawlReport {
     pub groups: Vec<CrawlGroup>,
@@ -1322,4 +1322,8 @@ pub struct CrawlReport {
     pub runs: u32,
     /// Motes from them in all.
     pub motes: u64,
+    /// Every completed run, newest first. Empty from a daemon older than
+    /// the field.
+    #[serde(default)]
+    pub every: Vec<CrawlRun>,
 }

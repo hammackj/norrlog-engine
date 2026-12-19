@@ -13,7 +13,7 @@
   its dungeon, tier, modifier, times, motes and level. The level is the
   last `/who`, ding or reincarnation before completion, over the merged
   level timelines of every log given (`level_runs`). `summarize` groups
-  runs by dungeon and tier, with the range of levels they were done at.
+  runs by dungeon and tier, with the range of levels they were done at. `CrawlReport.every` lists each run, newest first.
 - **Fragments of Potential count as motes**, ordered after each tier's
   Motes.
 - **Raid lockouts are back** (`lockout`), with Veeshan's Guardians and
