@@ -187,8 +187,9 @@ fn created_instance(text: &str) -> Option<String> {
 }
 
 /// The classic dungeons whose crawls count toward the weekly dungeon
-/// reincarnation token ([`crate::lockout::REINCARNATION_TOKEN`]), as the
-/// players name them, and the words of the zone names that are them.
+/// crawl reincarnation token (not the raids'
+/// [`crate::lockout::REINCARNATION_TOKEN`]), as the players name them, and
+/// the words of the zone names that are them.
 pub const REINCARNATION_DUNGEONS: &[(&str, &[&str])] = &[
     ("Guk", &["guk"]),
     ("Sol B", &["nagafen's lair"]),

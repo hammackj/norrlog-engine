@@ -245,15 +245,16 @@ pub struct LockoutReport {
     /// raids and the Kunark raids.
     #[serde(default)]
     pub reincarnation: Vec<Reincarnation>,
-    /// [`REINCARNATION_TOKEN`]s held, by the newest inventory dump, where
-    /// the caller found one.
+    /// [`REINCARNATION_TOKEN`]s (the raids' token) held, by the newest
+    /// inventory dump, where the caller found one.
     #[serde(default)]
     pub reincarnation_tokens: Option<u32>,
 }
 
-/// What a week's [`REINCARNATION_GOAL`] completions earn. The log has no
-/// line for it, nor for the task that counts toward it, so far as it has
-/// been seen: an `/outputfile inventory` dump is where it shows.
+/// What a week's [`REINCARNATION_GOAL`] raids earn. The dungeon crawls'
+/// token is another item. The log has no line for it, nor for the task
+/// that counts toward it, so far as it has been seen: an `/outputfile
+/// inventory` dump is where it shows.
 pub const REINCARNATION_TOKEN: &str = "Void-Touched Reincarnation Token";
 
 /// Completions a week, of one kind, for a reincarnation token: five dungeon
