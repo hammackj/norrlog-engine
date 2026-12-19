@@ -268,3 +268,37 @@ fn a_sky_turn_in_is_read_from_the_log() {
     assert!(!p.complete, "the items went with the turn-in");
     assert_eq!(e.sky_turn_ins().len(), 1);
 }
+
+/// A crawl is filed under the level the log stated last, and a log that
+/// stated none leaves it unknown rather than reading the stored class
+/// levels: an alias's log with no level line of its own once filed a
+/// level-52 run at 10, from a loadout levelled the day after.
+#[test]
+fn a_crawl_takes_the_last_level_the_log_stated_or_none() {
+    let run = |e: &mut Engine, h: u32| {
+        feed(
+            e,
+            &[
+                &format!("[Thu Dec 17 {h:02}:00:00 2026] Player Tharn creating instance The City of Mist 1."),
+                &format!("[Thu Dec 17 {h:02}:00:10 2026] You have entered The City of Mist 4 (Refined)."),
+                &format!("[Thu Dec 17 {h:02}:30:00 2026] You have completed the Dungeon Crawl and earned reward loot!"),
+                &format!("[Thu Dec 17 {h:02}:30:01 2026] You looted a Mote of Major Potential from Reward Chest and stored it in your currency"),
+                &format!("[Thu Dec 17 {h:02}:40:00 2026] You have entered The City of Mist."),
+            ],
+        )
+    };
+    let mut e = Engine::with_game(
+        "Tharn".to_string(),
+        SpellDb::empty(),
+        Game::EverQuestLegends,
+    );
+    run(&mut e, 9);
+    feed(
+        &mut e,
+        &["[Thu Dec 17 10:31:51 2026] You have gained a level! Welcome to level 52!"],
+    );
+    run(&mut e, 11);
+    let levels: Vec<Option<u32>> = e.crawl_runs().iter().map(|r| r.level).collect();
+    assert_eq!(levels, [None, Some(52)]);
+    assert_eq!(e.crawl_runs()[1].total_motes(), 1);
+}

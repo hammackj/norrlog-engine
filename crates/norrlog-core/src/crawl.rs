@@ -222,6 +222,24 @@ pub fn mote_tier(name: &str) -> u8 {
     u8::MAX
 }
 
+/// The level stated last at or before `at`, in a timeline sorted by time.
+pub fn level_at(timeline: &[(i64, u32)], at: i64) -> Option<u32> {
+    let i = timeline.partition_point(|(t, _)| *t <= at);
+    i.checked_sub(1).map(|i| timeline[i].1)
+}
+
+/// File each run under the level stated last before it completed, in
+/// `timeline` (every level the character's logs stated, in any order).
+/// A run with no level before it keeps what it had.
+pub fn level_runs(runs: &mut [CrawlRun], timeline: &mut [(i64, u32)]) {
+    timeline.sort_unstable();
+    for r in runs {
+        if let Some(l) = level_at(timeline, r.completed) {
+            r.level = Some(l);
+        }
+    }
+}
+
 /// The level band a level falls in, of ten levels: 1–10, 11–20, …
 pub fn level_band(level: u32) -> (u32, u32) {
     let low = level.saturating_sub(1) / 10 * 10 + 1;
@@ -313,6 +331,11 @@ mod tests {
         assert_eq!(level_band(1), (1, 10));
         assert_eq!(level_band(10), (1, 10));
         assert_eq!(level_band(57), (51, 60));
+        let line = [(100, 50), (200, 52), (300, 2)];
+        assert_eq!(level_at(&line, 99), None);
+        assert_eq!(level_at(&line, 200), Some(52));
+        assert_eq!(level_at(&line, 250), Some(52));
+        assert_eq!(level_at(&line, 301), Some(2));
         assert_eq!(
             created_instance("Player Tharn creating instance Veeshan's Peak."),
             Some("Veeshan's Peak".into())

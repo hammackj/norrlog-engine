@@ -389,6 +389,11 @@ pub struct Engine {
     /// Motes looted since the current session began.
     #[serde(default)]
     session_motes: std::collections::BTreeMap<String, u64>,
+    /// Every level this log stated, by `/who` or `Welcome to level N!`, with
+    /// its time: what a dungeon crawl is filed under. Only this log's own
+    /// lines, never the stored class levels, which can be from later on.
+    #[serde(default)]
+    level_log: Vec<(i64, u32)>,
     /// The Plane of Sky quests: loot, hand-ins, kills and what givers said.
     #[serde(default = "norrlog_core::skyquest::SkyTracker::new")]
     sky: norrlog_core::skyquest::SkyTracker,
@@ -553,6 +558,7 @@ impl Engine {
             zone_log: Vec::new(),
             coin: Default::default(),
             session_motes: Default::default(),
+            level_log: Vec::new(),
             sky: norrlog_core::skyquest::SkyTracker::new(),
             crawls: norrlog_core::crawl::CrawlTracker::new(),
             // Hand-made state that nothing can regenerate, so it sits with the

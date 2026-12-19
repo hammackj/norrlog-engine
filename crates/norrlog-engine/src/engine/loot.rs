@@ -33,7 +33,7 @@ impl Engine {
             self.encounters.len(),
             coin,
             self.sky.turn_in_log().len(),
-        ) + &format!(":{}", self.crawls.runs().len())
+        ) + &format!(":{}:{}", self.crawls.runs().len(), self.level_log.len())
     }
 
     /// What this log saw drop, taken or left, with where, and the deaths in
@@ -110,17 +110,25 @@ impl Engine {
             .unwrap_or(0)
     }
 
-    /// The level a crawl completing now was run at: the loadout's lowest
-    /// when every class in it has a known level and none was swapped in
-    /// since, else the last `/who` or `Welcome to level N!`, which a fresh
-    /// loadout being levelled has and the stored levels do not.
+    /// The level a crawl completing now was run at: the last `/who` or
+    /// `Welcome to level N!` in this log. Not the stored class levels: a
+    /// log of an alias with no level line of its own read those, which held
+    /// a loadout levelled the day after the run. None where the log has
+    /// stated no level yet; a caller with the character's other logs can
+    /// fill it from theirs (see [`norrlog_core::crawl::level_at`]).
     fn crawl_level(&self) -> Option<u32> {
-        let r = self.class_level_report();
-        let last = Some(self.resolver.level()).filter(|l| *l > 0);
-        if r.unknown.is_empty() && !r.needs_who {
-            r.effective.or(last)
-        } else {
-            last.or(r.effective)
+        self.level_log.last().map(|(_, l)| *l)
+    }
+
+    /// Every level this log stated, oldest first, with its time.
+    pub fn level_log(&self) -> &[(i64, u32)] {
+        &self.level_log
+    }
+
+    /// Note a level this log stated.
+    pub(super) fn note_level(&mut self, at: i64, level: u32) {
+        if self.level_log.last().map(|(_, l)| *l) != Some(level) {
+            self.level_log.push((at, level));
         }
     }
 
