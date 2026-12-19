@@ -116,6 +116,20 @@ pub const TRACKED_BOSSES: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// The Kunark raids, which pay [`VOID_FRAGMENT`]; the rest of
+/// [`TRACKED_BOSSES`] are the classic raids, which pay [`VOID_CURRENCY`].
+pub const KUNARK_RAIDS: &[&str] = &[
+    "Trakanon",
+    "Guardians of the Peak",
+    "Veeshan's Guardians",
+    "Drusella Sathir",
+];
+
+/// Whether a tracked raid is one of Kunark's.
+pub fn is_kunark(boss: &str) -> bool {
+    KUNARK_RAIDS.contains(&boss)
+}
+
 /// Resolve a slain creature to a tracked boss, if it is one.
 pub fn canonical_boss(name: &str) -> Option<&'static str> {
     let n = name.trim().to_lowercase();
@@ -201,6 +215,10 @@ pub struct LockoutReport {
     pub day_start: i64,
     pub day_end: i64,
     pub bosses: Vec<String>,
+    /// Which of `bosses` are Kunark raids (paying Void Fragments); the rest
+    /// are classic (paying Void-Touched Potential).
+    #[serde(default)]
+    pub kunark: Vec<String>,
     pub max_difficulty: u8,
     /// Row-major: one entry per boss per difficulty.
     pub cells: Vec<LockoutCell>,
@@ -634,7 +652,9 @@ impl LockoutTracker {
         let daily_cleared = cells.iter().filter(|c| c.daily_done).count();
         let total_cells = cells.len();
 
+        let kunark = bosses.iter().filter(|b| is_kunark(b)).cloned().collect();
         LockoutReport {
+            kunark,
             week_start: ws,
             week_end: ws + 7 * DAY,
             day_start: ds,
@@ -1339,6 +1359,14 @@ mod tests {
             .find(|c| c.boss == "Veeshan's Guardians" && c.difficulty == 0)
             .unwrap();
         assert_eq!((cell.weekly_done, cell.kills_this_week), (true, 3));
+    }
+
+    #[test]
+    fn every_kunark_raid_is_on_the_grid() {
+        let r = LockoutTracker::new().report(TUE_RESET);
+        assert_eq!(r.kunark.len(), KUNARK_RAIDS.len());
+        assert!(r.kunark.iter().all(|k| r.bosses.contains(k)));
+        assert!(!is_kunark("Innoruuk"));
     }
 
     /// An alias's log is the same character: its kills lock the grid too.
