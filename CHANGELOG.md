@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.0 (2026-12-18)
+
+- **Loot, coin, motes and the Plane of Sky are tracked again.** Drops,
+  loot taken and left, coin, Legends motes and Sky turn-ins come back
+  through `loot_stamp()`, with accessors to merge another log's
+  sightings, coin and Sky balances into the followed one (for a
+  character's Legends aliases).
+- **Dungeon crawl runs** (`crawl`). A run is one instance stay from
+  entering to leaving after "You have completed the Dungeon Crawl"; a
+  new instance of the same place abandons an open stay. Each run keeps
+  its dungeon, tier, modifier, times, motes and level. The level is the
+  last `/who`, ding or reincarnation before completion, over the merged
+  level timelines of every log given (`level_runs`). `summarize` groups
+  runs by dungeon, tier and ten-level band.
+- **Fragments of Potential count as motes**, ordered after each tier's
+  Motes.
+- **Raid lockouts are back** (`lockout`), with Veeshan's Guardians and
+  Drusella Sathir. `KUNARK_RAIDS` and `LockoutReport.kunark` say which
+  raids pay Void Fragments. A raid's fragment counts once a week however
+  many of its named update the task, and reports from several logs merge.
+- **Legends' level cap is 55.** At 50 a class read as capped, so a
+  level-up past it was not put down to any class.
+
 ## 0.5.2 (2026-12-14)
 
 - **Legends spells have their categories again.** The December Legends
