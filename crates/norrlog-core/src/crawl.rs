@@ -186,10 +186,9 @@ fn created_instance(text: &str) -> Option<String> {
     Some(place.to_string())
 }
 
-/// The classic dungeons whose crawls count toward the weekly dungeon
-/// crawl reincarnation token (not the raids'
-/// [`crate::lockout::REINCARNATION_TOKEN`]), as the players name them, and
-/// the words of the zone names that are them.
+/// The classic dungeons whose crawls count toward the weekly dungeon crawl
+/// reincarnation token ([`crate::lockout::DUNGEON_REINCARNATION_TOKEN`]), as
+/// the players name them, and the words of the zone names that are them.
 pub const REINCARNATION_DUNGEONS: &[(&str, &[&str])] = &[
     ("Guk", &["guk"]),
     ("Sol B", &["nagafen's lair"]),
@@ -198,6 +197,7 @@ pub const REINCARNATION_DUNGEONS: &[(&str, &[&str])] = &[
     ("Fear", &["plane of fear"]),
     ("Hate", &["plane of hate"]),
     ("The Hole", &["the hole"]),
+    ("Nektropos Castle", &["nektropos", "nektrops"]),
 ];
 
 /// Which reincarnation dungeon a crawl's zone is, if any.
@@ -211,9 +211,11 @@ pub fn reincarnation_dungeon(zone: &str) -> Option<&'static str> {
 
 /// This week's dungeon crawls toward the reincarnation token: each run in
 /// a reincarnation dungeon completed since `week_start`, any tier.
-pub fn reincarnation(runs: &[CrawlRun], week_start: i64) -> crate::lockout::Reincarnation {
-    let steps = runs
-        .iter()
+pub fn reincarnation_steps(
+    runs: &[CrawlRun],
+    week_start: i64,
+) -> Vec<crate::lockout::ReincarnationStep> {
+    runs.iter()
         .filter(|r| r.completed >= week_start)
         .filter_map(|r| {
             Some(crate::lockout::ReincarnationStep {
@@ -222,8 +224,7 @@ pub fn reincarnation(runs: &[CrawlRun], week_start: i64) -> crate::lockout::Rein
                 at: r.completed,
             })
         })
-        .collect();
-    crate::lockout::Reincarnation::new("dungeon", steps)
+        .collect()
 }
 
 /// Whether a looted item is a Mote of Potential, or a Fragment of one
@@ -358,8 +359,7 @@ mod tests {
             run("Befallen", 4, 5_000),
             run("Kedge Keep", 3, 100),
         ];
-        let r = reincarnation(&runs, 500);
-        assert_eq!(r.kind, "dungeon");
+        let r = crate::lockout::Reincarnation::new("dungeon", reincarnation_steps(&runs, 500));
         assert_eq!(
             (r.done, r.goal),
             (4, 5),
@@ -369,6 +369,10 @@ mod tests {
         assert_eq!(names, ["Guk", "Sol B", "Permafrost", "Hate"]);
         assert_eq!(reincarnation_dungeon("The Plane of Fear"), Some("Fear"));
         assert_eq!(reincarnation_dungeon("The Hole"), Some("The Hole"));
+        assert_eq!(
+            reincarnation_dungeon("Nektropos Castle"),
+            Some("Nektropos Castle")
+        );
         assert_eq!(reincarnation_dungeon("Solusek's Eye"), None);
     }
 

@@ -3,10 +3,13 @@
 ## Unreleased
 
 - **Reincarnation tokens' weekly progress** (`LockoutReport.reincarnation`):
-  five crawls a week in the classic dungeons (`crawl::REINCARNATION_DUNGEONS`,
-  `crawl::reincarnation`), five classic raids, five Kunark raids, each a
-  raid at a tier counted once a week. `REINCARNATION_TOKEN` names the raids' token;
-  `reincarnation_tokens` holds what an inventory dump says is held of it.
+  five crawls a week in Guk, Sol B, Permafrost, Kedge Keep, Fear, Hate, the
+  Hole or Nektropos Castle (`crawl::REINCARNATION_DUNGEONS`,
+  `crawl::reincarnation_steps`) for the `DUNGEON_REINCARNATION_TOKEN`; five
+  classic raids, or five Kunark raids, for the `REINCARNATION_TOKEN`, each
+  raid at a tier counted once a week. Each kind has its token, the tokens
+  held where the caller read an inventory dump, and when its task was
+  taken and last updated this week.
 
 ## 0.6.0 (2026-12-19)
 

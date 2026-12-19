@@ -241,21 +241,45 @@ pub struct LockoutReport {
     #[serde(default)]
     pub void_fragment: VoidCurrency,
     /// This week's way to each reincarnation token: the dungeon crawls
-    /// (filled in by the caller, which has the crawl runs), the classic
+    /// (their runs filled in by the caller, which has them), the classic
     /// raids and the Kunark raids.
     #[serde(default)]
     pub reincarnation: Vec<Reincarnation>,
-    /// [`REINCARNATION_TOKEN`]s (the raids' token) held, by the newest
-    /// inventory dump, where the caller found one.
-    #[serde(default)]
-    pub reincarnation_tokens: Option<u32>,
 }
 
-/// What a week's [`REINCARNATION_GOAL`] raids earn. The dungeon crawls'
-/// token is another item. The log has no line for it, nor for the task
-/// that counts toward it, so far as it has been seen: an `/outputfile
-/// inventory` dump is where it shows.
+/// What a week's [`REINCARNATION_GOAL`] raids earn, and, as far as is known,
+/// the name of the task that counts them.
 pub const REINCARNATION_TOKEN: &str = "Void-Touched Reincarnation Token";
+
+/// What a week's [`REINCARNATION_GOAL`] dungeon crawls earn, and the name of
+/// the task that counts them. The first crawl of the week in one of
+/// [`crate::crawl::REINCARNATION_DUNGEONS`] assigns it, on the completion's
+/// second:
+///
+/// ```text
+/// You have completed the Dungeon Crawl and earned reward loot!
+/// You have been assigned the task 'Dungeon Crawler's Reincarnation Token'.
+/// Your task 'Dungeon Crawler's Reincarnation Token' has been updated.
+/// Your task 'Dungeon Crawler's Reincarnation Token' has been updated.
+/// ```
+///
+/// Two updates for one crawl, so the updates are not a count.
+pub const DUNGEON_REINCARNATION_TOKEN: &str = "Dungeon Crawler's Reincarnation Token";
+
+/// Whether a task is one that counts toward a reincarnation token.
+fn is_reincarnation_task(task: &str) -> bool {
+    task.eq_ignore_ascii_case(REINCARNATION_TOKEN)
+        || task.eq_ignore_ascii_case(DUNGEON_REINCARNATION_TOKEN)
+}
+
+/// The token a kind of [`Reincarnation`] pays.
+pub fn reincarnation_token(kind: &str) -> &'static str {
+    if kind == "dungeon" {
+        DUNGEON_REINCARNATION_TOKEN
+    } else {
+        REINCARNATION_TOKEN
+    }
+}
 
 /// Completions a week, of one kind, for a reincarnation token: five dungeon
 /// crawls in the classic dungeons ([`crate::crawl::reincarnation_dungeon`]),
@@ -272,6 +296,19 @@ pub struct Reincarnation {
     pub goal: u32,
     /// What counted, oldest first.
     pub steps: Vec<ReincarnationStep>,
+    /// The item it pays.
+    #[serde(default)]
+    pub token: String,
+    /// Tokens held, by the newest inventory dump, where the caller found
+    /// one.
+    #[serde(default)]
+    pub held: Option<u32>,
+    /// When its task was last assigned and last updated this week, from the
+    /// log.
+    #[serde(default)]
+    pub task_taken: Option<i64>,
+    #[serde(default)]
+    pub task_updated: Option<i64>,
 }
 
 /// One completion that counted toward a reincarnation token.
@@ -285,14 +322,22 @@ pub struct ReincarnationStep {
 
 impl Reincarnation {
     /// `kind`'s count from its completions this week, in any order.
-    pub fn new(kind: &str, mut steps: Vec<ReincarnationStep>) -> Reincarnation {
-        steps.sort_by_key(|s| s.at);
-        Reincarnation {
+    pub fn new(kind: &str, steps: Vec<ReincarnationStep>) -> Reincarnation {
+        let mut r = Reincarnation {
             kind: kind.to_string(),
-            done: u32::try_from(steps.len()).unwrap_or(u32::MAX),
             goal: REINCARNATION_GOAL,
-            steps,
-        }
+            token: reincarnation_token(kind).to_string(),
+            ..Default::default()
+        };
+        r.set_steps(steps);
+        r
+    }
+
+    /// Put `steps` as what counted, in any order.
+    pub fn set_steps(&mut self, mut steps: Vec<ReincarnationStep>) {
+        steps.sort_by_key(|s| s.at);
+        self.done = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+        self.steps = steps;
     }
 }
 
@@ -541,6 +586,10 @@ pub struct LockoutTracker {
     fragment_taken: Vec<(i64, String)>,
     #[serde(default)]
     fragment_done: Vec<(i64, String)>,
+    /// Reincarnation token tasks, as (when, task, assigned rather than
+    /// updated).
+    #[serde(default)]
+    reincarnation_tasks: Vec<(i64, String, bool)>,
     /// The player's clock against UTC, once measured; see [`day_start_at`].
     #[serde(skip)]
     utc_offset: Option<i64>,
@@ -573,6 +622,8 @@ impl LockoutTracker {
             .extend(other.fragment_taken.iter().cloned());
         self.fragment_done
             .extend(other.fragment_done.iter().cloned());
+        self.reincarnation_tasks
+            .extend(other.reincarnation_tasks.iter().cloned());
     }
 
     /// How much it holds, for a caller deciding whether it changed.
@@ -725,11 +776,28 @@ impl LockoutTracker {
             current_build: String::new(),
             void_currency: self.void_currency(ws),
             void_fragment: self.void_fragment(ws),
-            reincarnation: vec![
-                Reincarnation::new("classic", self.raids_cleared(ws, false)),
-                Reincarnation::new("kunark", self.raids_cleared(ws, true)),
-            ],
-            reincarnation_tokens: None,
+            reincarnation: ["dungeon", "classic", "kunark"]
+                .into_iter()
+                .map(|kind| {
+                    let steps = match kind {
+                        "classic" => self.raids_cleared(ws, false),
+                        "kunark" => self.raids_cleared(ws, true),
+                        _ => Vec::new(),
+                    };
+                    let mut r = Reincarnation::new(kind, steps);
+                    let task = |assigned: bool| {
+                        self.reincarnation_tasks
+                            .iter()
+                            .filter(|(at, t, a)| {
+                                *at >= ws && *a == assigned && t.eq_ignore_ascii_case(&r.token)
+                            })
+                            .map(|(at, _, _)| *at)
+                            .max()
+                    };
+                    (r.task_taken, r.task_updated) = (task(true), task(false));
+                    r
+                })
+                .collect(),
         }
     }
 
@@ -780,7 +848,10 @@ impl LockoutTracker {
     /// Note a void task being taken — which is what zoning into its raid
     /// zone does.
     pub fn on_task_assigned(&mut self, timestamp: i64, task: &str) {
-        if let Some(boss) = fragment_task_boss(task) {
+        if is_reincarnation_task(task) {
+            self.reincarnation_tasks
+                .push((timestamp, task.to_string(), true));
+        } else if let Some(boss) = fragment_task_boss(task) {
             self.fragment_taken.push((timestamp, boss));
         } else if let Some(boss) = void_task_boss(task) {
             self.void_taken.push((timestamp, boss.to_string()));
@@ -795,7 +866,10 @@ impl LockoutTracker {
     /// inferring one from the other would double-count the moment a task ever
     /// gains a second step.
     pub fn on_task_updated(&mut self, timestamp: i64, task: &str) {
-        if let Some(boss) = fragment_task_boss(task) {
+        if is_reincarnation_task(task) {
+            self.reincarnation_tasks
+                .push((timestamp, task.to_string(), false));
+        } else if let Some(boss) = fragment_task_boss(task) {
             self.fragment_done.push((timestamp, boss));
         } else if let Some(boss) = void_task_boss(task) {
             self.void_done.push((timestamp, boss.to_string()));
@@ -1510,5 +1584,33 @@ mod tests {
             (kunark.done, kunark.steps[0].what.as_str()),
             (1, "Trakanon")
         );
+        assert_eq!(kunark.token, REINCARNATION_TOKEN);
+    }
+
+    /// The dungeon task's lines, as the log wrote them on its first crawl.
+    #[test]
+    fn the_dungeon_token_task_is_noted_when_taken_and_updated() {
+        let mut t = LockoutTracker::new();
+        t.on_task_assigned(TUE_RESET - 50, DUNGEON_REINCARNATION_TOKEN);
+        t.on_task_assigned(TUE_RESET + 100, DUNGEON_REINCARNATION_TOKEN);
+        t.on_task_updated(TUE_RESET + 100, DUNGEON_REINCARNATION_TOKEN);
+        t.on_task_updated(TUE_RESET + 100, DUNGEON_REINCARNATION_TOKEN);
+        let r = t.report(TUE_RESET + 500);
+        let d = r
+            .reincarnation
+            .iter()
+            .find(|x| x.kind == "dungeon")
+            .unwrap();
+        assert_eq!(d.token, DUNGEON_REINCARNATION_TOKEN);
+        assert_eq!(
+            (d.task_taken, d.task_updated),
+            (Some(TUE_RESET + 100), Some(TUE_RESET + 100))
+        );
+        let c = r
+            .reincarnation
+            .iter()
+            .find(|x| x.kind == "classic")
+            .unwrap();
+        assert_eq!(c.task_taken, None);
     }
 }
