@@ -801,24 +801,26 @@ impl LockoutTracker {
         }
     }
 
-    /// Each raid at each tier cleared since `since`, at its first kill:
-    /// a raid on its weekly lockout counts once a week, however often it
-    /// is killed again.
+    /// Each raid cleared since `since`, at its first kill and that kill's
+    /// tier: the token wants different raids, so a raid counts once a week
+    /// however many tiers of it are killed.
     fn raids_cleared(&self, since: i64, kunark: bool) -> Vec<ReincarnationStep> {
-        let mut first: HashMap<(&str, u8), i64> = HashMap::new();
+        let mut first: HashMap<&str, (i64, u8)> = HashMap::new();
         for k in self
             .kills
             .iter()
             .filter(|k| k.timestamp >= since && is_kunark(&k.boss) == kunark)
         {
             let at = first
-                .entry((k.boss.as_str(), k.difficulty))
-                .or_insert(k.timestamp);
-            *at = (*at).min(k.timestamp);
+                .entry(k.boss.as_str())
+                .or_insert((k.timestamp, k.difficulty));
+            if k.timestamp < at.0 {
+                *at = (k.timestamp, k.difficulty);
+            }
         }
         first
             .into_iter()
-            .map(|((boss, difficulty), at)| ReincarnationStep {
+            .map(|(boss, (at, difficulty))| ReincarnationStep {
                 what: boss.to_string(),
                 difficulty,
                 at,
@@ -1549,8 +1551,9 @@ mod tests {
         assert_eq!(r.void_currency.earned_this_week, 1);
     }
 
-    /// A raid at a tier counts once toward its era's reincarnation token,
-    /// however often it is killed that week; last week's kills do not.
+    /// A raid counts once toward its era's reincarnation token, however
+    /// often and at however many tiers it is killed that week; last week's
+    /// kills do not.
     #[test]
     fn each_era_s_raids_count_toward_their_own_reincarnation_token() {
         let mut t = LockoutTracker::new();
@@ -1575,7 +1578,7 @@ mod tests {
             .find(|x| x.kind == "classic")
             .unwrap();
         let kunark = r.reincarnation.iter().find(|x| x.kind == "kunark").unwrap();
-        assert_eq!((classic.done, classic.goal), (2, REINCARNATION_GOAL));
+        assert_eq!((classic.done, classic.goal), (1, REINCARNATION_GOAL));
         assert_eq!(
             (classic.steps[0].difficulty, classic.steps[0].at),
             (4, TUE_RESET + 100)

@@ -7,7 +7,7 @@
   Hole or Nektropos Castle (`crawl::REINCARNATION_DUNGEONS`,
   `crawl::reincarnation_steps`) for the `DUNGEON_REINCARNATION_TOKEN`; five
   classic raids, or five Kunark raids, for the `REINCARNATION_TOKEN`, each
-  raid at a tier counted once a week. Each kind has its token, the tokens
+  raid counted once a week whatever its tier. Each kind has its token, the tokens
   held where the caller read an inventory dump, and when its task was
   taken and last updated this week.
 
