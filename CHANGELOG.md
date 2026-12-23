@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 (2026-12-23)
 
 - **Classes level together** (Legends, the player's word): a ding the
   loadout's classes are tied for is all of theirs, not only for a trio
