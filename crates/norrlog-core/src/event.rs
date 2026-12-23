@@ -644,8 +644,7 @@ pub enum Event {
     SkillUp { skill: String, value: u32 },
     /// A tradeskill combine finished.
     ///
-    /// The client never names the tradeskill here — see [`crate::tradeskill`]
-    /// for how it is attributed.
+    /// The client never names the tradeskill here.
     Craft { item: String, success: bool },
     /// A forage attempt resolved. `None` is the failure.
     ///
