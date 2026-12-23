@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Classes level together** (Legends, the player's word): a ding the
+  loadout's classes are tied for is all of theirs, not only for a trio
+  reincarnated together. A fresh character's three classes now follow its
+  dings instead of leaving them unattributed. A class never seen played
+  (the assumed starting level) is not taken as tied.
 - **A race below its classes** (Legends): changing to a race not yet
   levelled writes nothing to the log, but the next `/who` gives its level,
   below the classes'. `ClassLevelTracker::on_who_as` keeps it as the race's

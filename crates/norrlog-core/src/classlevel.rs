@@ -355,7 +355,7 @@ impl ClassLevelTracker {
     }
 
     /// The classes a level-up belongs to: the sole candidate, or the
-    /// classes reincarnated together that are tied for it, who level as one.
+    /// classes tied for it, who level as one.
     fn earners(&self, level: u32, loadout: &[Class]) -> Option<Vec<Class>> {
         if let Some(c) = self.only_candidate(level, loadout) {
             return Some(vec![c]);
@@ -365,12 +365,14 @@ impl ClassLevelTracker {
             .copied()
             .filter(|c| self.level_of(*c) == level.checked_sub(1))
             .collect();
-        let together = tied.len() > 1
-            && tied.iter().all(|c| {
-                let first = self.reincarnated.get(&tied[0]);
-                first.is_some() && self.reincarnated.get(c) == first
-            });
-        together.then_some(tied)
+        // Classes level together (the player's account, 2026-12-23): the
+        // loadout's classes tied at the level below all take it. Not a tie
+        // with the assumed level of a class never seen played.
+        let seen = tied.iter().all(|c| {
+            self.source_of(*c)
+                .is_some_and(|s| s != LevelSource::Baseline)
+        });
+        (tied.len() > 1 && seen).then_some(tied)
     }
 
     /// The sole class in a loadout that could have earned a level.
@@ -749,8 +751,7 @@ mod tests {
     }
 
     /// The player's report: "overlay says im level 20 and im level 21". A
-    /// `/who` put two classes at 20, so the ding to 21 could not say whose it
-    /// was -- but it still said 21.
+    /// `/who` put the classes at 20, and the ding to 21 is theirs together.
     #[test]
     fn a_ding_that_cannot_be_attributed_still_states_the_level() {
         let mut t = at_50();
@@ -758,8 +759,10 @@ mod tests {
         t.note_loadout(0, &loadout);
         t.on_who(100, 20, &loadout);
         assert_eq!(t.report(&loadout, &loadout).effective, Some(20));
-        assert_eq!(t.on_level_up(200, 21, &loadout), None, "two classes at 20");
+        assert!(t.on_level_up(200, 21, &loadout).is_some(), "tied at 20");
         assert_eq!(t.report(&loadout, &loadout).effective, Some(21));
+        assert_eq!(t.level_of(Class::Rogue), Some(21));
+        assert_eq!(t.level_of(Class::Ranger), Some(21));
         // A swap after it is newer than the ding, and the loadout's own
         // readings take over again.
         let other = [Class::Warrior, Class::Rogue, Class::Necromancer];
@@ -1060,8 +1063,8 @@ mod tests {
         assert_eq!(t.level_of(Class::Warrior), Some(7));
     }
 
-    /// A trio reincarnated together levels together: a ding they are tied
-    /// for is all three's.
+    /// Classes level together: a ding they are tied for is all of theirs,
+    /// reincarnated together or not.
     #[test]
     fn a_reincarnated_trio_levels_together() {
         let trio = [Class::ShadowKnight, Class::Monk, Class::Shaman];
@@ -1076,10 +1079,23 @@ mod tests {
             assert_eq!(t.level_of(c), Some(3), "{c:?}");
         }
         assert_eq!(t.unattributed(), 0);
-        // Classes not reset together are still nobody's when tied.
         let mut t = at_50();
         t.on_who(100, 20, &[Class::Warrior, Class::Bard]);
-        assert_eq!(t.on_level_up(300, 21, &[Class::Warrior, Class::Bard]), None);
+        assert!(t
+            .on_level_up(300, 21, &[Class::Warrior, Class::Bard])
+            .is_some());
+        assert_eq!(t.level_of(Class::Bard), Some(21));
+        // A fresh character: all three at 1 by /who, and every ding theirs.
+        let trio = [Class::Paladin, Class::Magician, Class::Enchanter];
+        let mut t = ClassLevelTracker::new();
+        t.on_who(100, 1, &trio);
+        for l in 2..=6 {
+            t.on_level_up(100 + i64::from(l), l, &trio);
+        }
+        for c in trio {
+            assert_eq!(t.level_of(c), Some(6), "{c:?}");
+        }
+        assert_eq!(t.unattributed(), 0);
     }
 
     #[test]
@@ -1134,6 +1150,11 @@ mod tests {
         assert_eq!(level(&t), Some(6));
         t.on_who_as(700, 1, "Erudite", &trio);
         assert_eq!(level(&t), Some(1));
+        assert_eq!(
+            t.level_of(Class::Paladin),
+            Some(6),
+            "the classes keep theirs"
+        );
         let race = t.race_level().unwrap();
         assert_eq!(
             (race.race.as_str(), race.level, race.classes),
@@ -1149,6 +1170,13 @@ mod tests {
         }
         assert!(t.race_level().is_none(), "caught up");
         assert_eq!(level(&t), Some(6));
+        t.on_level_up(1300, 7, &trio);
+        assert_eq!(level(&t), Some(7));
+        assert_eq!(
+            t.level_of(Class::Paladin),
+            Some(7),
+            "the classes level together"
+        );
     }
 
     /// With the classes' levels known, they keep them under a race at 1.
