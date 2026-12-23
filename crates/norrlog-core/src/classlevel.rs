@@ -148,6 +148,10 @@ pub struct ClassLevelReport {
     /// The character's effective level: the lowest in the loadout, which is
     /// what `/who` reports and what the game gates content on.
     pub effective: Option<u32>,
+    /// The race's level while it is below the classes (Legends): what holds
+    /// `effective` down.
+    #[serde(default)]
+    pub race: Option<RaceLevel>,
     /// Level-ups seen but not attributable to a class.
     pub unattributed: usize,
     /// The game's level cap (55 Legends, 130 live EverQuest), so a client
@@ -180,6 +184,24 @@ pub struct ClassLevelTracker {
     /// is theirs, all of them, rather than nobody's.
     #[serde(default)]
     reincarnated: HashMap<Class, i64>,
+    /// The race's level, while it is below every class in the loadout.
+    #[serde(default)]
+    race: Option<RaceLevel>,
+}
+
+/// Legends' race levels apart from the classes: changing to a race not yet
+/// levelled puts the character back to its level while the classes keep
+/// theirs. The change writes nothing to the log. `/who` gives the lowest of the race and the three classes,
+/// so a `/who` below every class is the race's level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RaceLevel {
+    /// As `/who` writes it; empty when only the level is known.
+    pub race: String,
+    pub level: u32,
+    /// When it was last established.
+    pub at: i64,
+    /// The level the classes stand at, which the race levels up to.
+    pub classes: u32,
 }
 
 impl ClassLevelTracker {
@@ -398,10 +420,40 @@ impl ClassLevelTracker {
     /// is untouched, and the class actually sitting at that level is set
     /// precisely, because for it the floor *is* its level.
     pub fn on_who(&mut self, at: i64, level: u32, classes: &[Class]) {
+        self.on_who_as(at, level, "", classes);
+    }
+
+    /// A `/who` row for the player, with the race it names. A level below
+    /// every class in the loadout is the race's: the classes keep theirs.
+    pub fn on_who_as(&mut self, at: i64, level: u32, race: &str, classes: &[Class]) {
+        // What the classes stood at before: a race held below them leaves
+        // them there. A loadout swapped since is not compared, as its
+        // levels are its own.
+        let same = {
+            let mut sorted = classes.to_vec();
+            sorted.sort_by_key(|c| c.index());
+            sorted == self.last_loadout
+        };
+        let before = match &self.race {
+            Some(r) if same => Some(r.classes),
+            _ if same => self.effective(classes),
+            _ => None,
+        };
         self.note_loadout(at, classes);
         for c in classes {
             self.record(*c, level, LevelSource::Who, at);
         }
+        self.race = before.filter(|b| level < *b).map(|classes| RaceLevel {
+            race: race.to_string(),
+            level,
+            at,
+            classes,
+        });
+    }
+
+    /// The race's level while it holds the character below its classes.
+    pub fn race_level(&self) -> Option<&RaceLevel> {
+        self.race.as_ref()
     }
 
     /// A class proficiency achievement, e.g. "Druid's Combat Proficiency,
@@ -426,6 +478,18 @@ impl ClassLevelTracker {
     ///
     /// Returns the class when the attribution is certain.
     pub fn on_level_up(&mut self, at: i64, level: u32, loadout: &[Class]) -> Option<Class> {
+        // The race is the one below the classes, so the ding is its own
+        // until it catches them up.
+        if let Some(race) = self.race.as_mut().filter(|r| level == r.level + 1) {
+            race.level = level;
+            race.at = at;
+            if level >= race.classes {
+                // Caught up: the character's level is the classes' again.
+                self.race = None;
+                self.last_level_up = Some((at, level));
+            }
+            return None;
+        }
         self.last_level_up = Some((at, level));
         match self.earners(level, loadout) {
             Some(cs) => {
@@ -630,7 +694,11 @@ impl ClassLevelTracker {
             classes,
             unknown,
             needs_who,
-            effective: self.effective(loadout),
+            effective: match (self.effective(loadout), &self.race) {
+                (Some(e), Some(r)) => Some(e.min(r.level)),
+                (e, _) => e,
+            },
+            race: self.race.clone(),
             unattributed: self.pending.len(),
             cap: self.cap,
         }
@@ -1049,5 +1117,52 @@ mod tests {
             crate::game::Game::EverQuestLegends,
         ));
         assert_eq!(legends.level_of(Class::Warrior), Some(STARTING_LEVEL));
+    }
+
+    /// A log of 2026-12-23: a new Troll PAL/MAG/ENC dinged to 6, changed
+    /// race to Erudite, and `/who` said level 1. The classes kept 6; the
+    /// race is the 1, and the next dings are the race's until it catches up.
+    #[test]
+    fn a_who_below_the_classes_is_the_race_s_level() {
+        let trio = [Class::Paladin, Class::Magician, Class::Enchanter];
+        let level = |t: &ClassLevelTracker| t.report(&trio, &[]).effective;
+        let mut t = ClassLevelTracker::new();
+        t.on_who_as(100, 1, "Troll", &trio);
+        for (at, l) in [(200, 2), (300, 3), (400, 4), (500, 5), (600, 6)] {
+            t.on_level_up(at, l, &trio);
+        }
+        assert_eq!(level(&t), Some(6));
+        t.on_who_as(700, 1, "Erudite", &trio);
+        assert_eq!(level(&t), Some(1));
+        let race = t.race_level().unwrap();
+        assert_eq!(
+            (race.race.as_str(), race.level, race.classes),
+            ("Erudite", 1, 6)
+        );
+        t.on_level_up(800, 2, &trio);
+        assert_eq!(level(&t), Some(2));
+        // A /who on the way up keeps what the classes stand at.
+        t.on_who_as(850, 2, "Erudite", &trio);
+        assert_eq!(t.race_level().map(|r| r.classes), Some(6));
+        for (at, l) in [(900, 3), (1000, 4), (1100, 5), (1200, 6)] {
+            t.on_level_up(at, l, &trio);
+        }
+        assert!(t.race_level().is_none(), "caught up");
+        assert_eq!(level(&t), Some(6));
+    }
+
+    /// With the classes' levels known, they keep them under a race at 1.
+    #[test]
+    fn known_class_levels_stand_under_a_new_race() {
+        let trio = [Class::Paladin, Class::Magician, Class::Enchanter];
+        let mut t = ClassLevelTracker::new();
+        t.on_who_as(100, 20, "Troll", &trio);
+        t.on_who_as(200, 1, "Erudite", &trio);
+        assert_eq!(t.report(&trio, &[]).effective, Some(1));
+        assert_eq!(t.level_of(Class::Paladin), Some(20));
+        // Another loadout's /who is its own level, not a race.
+        let other = [Class::Warrior, Class::Cleric, Class::Wizard];
+        t.on_who_as(300, 10, "Erudite", &other);
+        assert!(t.race_level().is_none());
     }
 }

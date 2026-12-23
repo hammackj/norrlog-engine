@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A race below its classes** (Legends): changing to a race not yet
+  levelled writes nothing to the log, but the next `/who` gives its level,
+  below the classes'. `ClassLevelTracker::on_who_as` keeps it as the race's
+  level (`ClassLevelReport.race`), the classes keep theirs, the effective
+  level (and the snapshot's) is the race's, and the dings after it are the
+  race's until it reaches the classes.
 - **Reincarnation tokens' weekly progress** (`LockoutReport.reincarnation`):
   five crawls a week in Guk, Sol B, Permafrost, Kedge Keep, Fear, Hate, the
   Hole or Nektropos Castle (`crawl::REINCARNATION_DUNGEONS`,

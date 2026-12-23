@@ -62,6 +62,7 @@ impl Engine {
             level,
             classes,
             name,
+            race,
             ..
         } = &entry.event
         else {
@@ -70,7 +71,8 @@ impl Engine {
         if name.eq_ignore_ascii_case(&self.player) {
             let trio = norrlog_core::class::parse_class_list(classes);
             if !trio.is_empty() {
-                self.class_levels.on_who(entry.timestamp, *level, &trio);
+                self.class_levels
+                    .on_who_as(entry.timestamp, *level, race, &trio);
                 self.note_level(entry.timestamp, *level);
                 // Spell durations scale with the caster's level. A log that
                 // never shows a ding would otherwise time every spell at
