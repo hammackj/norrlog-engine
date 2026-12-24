@@ -117,8 +117,9 @@ pub const TRACKED_BOSSES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The Kunark raids, which pay [`VOID_FRAGMENT`]; the rest of
-/// [`TRACKED_BOSSES`] are the classic raids, which pay [`VOID_CURRENCY`].
+/// The Kunark raids, which pay [`VOID_FRAGMENT`] as well as
+/// [`VOID_CURRENCY`]; the rest of [`TRACKED_BOSSES`] are the classic raids,
+/// which pay [`VOID_CURRENCY`] only.
 pub const KUNARK_RAIDS: &[&str] = &[
     "Trakanon",
     "Guardians of the Peak",
@@ -216,8 +217,8 @@ pub struct LockoutReport {
     pub day_start: i64,
     pub day_end: i64,
     pub bosses: Vec<String>,
-    /// Which of `bosses` are Kunark raids (paying Void Fragments); the rest
-    /// are classic (paying Void-Touched Potential).
+    /// Which of `bosses` are Kunark raids (paying Void Fragments as well);
+    /// the rest are classic (paying Void-Touched Potential only).
     #[serde(default)]
     pub kunark: Vec<String>,
     pub max_difficulty: u8,
@@ -353,7 +354,9 @@ impl Reincarnation {
 ///
 /// The cap is not stated anywhere. It is read off play: four consecutive weeks
 /// produced exactly three each, and further boss kills in those weeks produced
-/// none.
+/// none. Every raid pays it, classic and Kunark under one cap (the player,
+/// 2026-12-24), but a Kunark raid writes no line for it: its fragment task's
+/// update is the only sign.
 pub const VOID_CURRENCY: &str = "Void-Touched Potential";
 
 /// How many [`VOID_CURRENCY`] can be earned in one weekly period.
@@ -891,19 +894,62 @@ impl LockoutTracker {
             .map(|(_, b)| b.clone())
     }
 
-    fn void_currency(&self, week_start: i64) -> VoidCurrency {
-        let week_end = week_start + 7 * DAY;
-        let in_week = |t: i64| t >= week_start && t < week_end;
-
-        let this_week: Vec<VoidGrant> = self
+    /// Every [`VOID_CURRENCY`] earned: each grant line, and each Kunark
+    /// raid finished in a week, which pays one with no line of its own.
+    ///
+    /// The cap is shared by every raid, so a Kunark raid counts only while
+    /// its week is under the cap: one done after three classic grants paid
+    /// nothing. A grant line on the second a Kunark raid finished is that
+    /// raid's, not a second one.
+    fn void_paid(&self) -> Vec<VoidGrant> {
+        let mut paid: Vec<(VoidGrant, bool)> = self
             .void_grants
             .iter()
-            .copied()
-            .filter(|t| in_week(*t))
-            .map(|at| VoidGrant {
-                boss: self.boss_paying_at(at),
-                at,
+            .map(|&at| {
+                let boss = self.boss_paying_at(at).or_else(|| {
+                    self.fragment_done
+                        .iter()
+                        .find(|(t, _)| *t == at)
+                        .map(|(_, b)| b.clone())
+                });
+                (VoidGrant { at, boss }, false)
             })
+            .collect();
+        for (at, boss) in self.fragment_completions() {
+            if !self.void_grants.contains(&at) {
+                paid.push((
+                    VoidGrant {
+                        at,
+                        boss: Some(boss),
+                    },
+                    true,
+                ));
+            }
+        }
+        paid.sort_by_key(|(g, _)| g.at);
+        let mut per_week: std::collections::HashMap<i64, u32> = Default::default();
+        paid.into_iter()
+            .filter(|(g, silent)| {
+                let n = per_week
+                    .entry(week_start_at(g.at, self.utc_offset))
+                    .or_default();
+                if *silent && *n >= VOID_CURRENCY_CAP {
+                    return false;
+                }
+                *n += 1;
+                true
+            })
+            .map(|(g, _)| g)
+            .collect()
+    }
+
+    fn void_currency(&self, week_start: i64) -> VoidCurrency {
+        let week_end = week_start + 7 * DAY;
+        let paid = self.void_paid();
+        let all_time = paid.len();
+        let this_week: Vec<VoidGrant> = paid
+            .into_iter()
+            .filter(|g| g.at >= week_start && g.at < week_end)
             .collect();
         let earned = this_week.len() as u32;
 
@@ -922,8 +968,22 @@ impl LockoutTracker {
             remaining: VOID_CURRENCY_CAP.saturating_sub(earned),
             this_week,
             open_this_week: open,
-            all_time: self.void_grants.len(),
+            all_time,
         }
+    }
+
+    /// Each Kunark raid finished, once a week at its fragment task's last
+    /// update: Veeshan's Guardians updates once for each of its three.
+    fn fragment_completions(&self) -> Vec<(i64, String)> {
+        let mut last: std::collections::BTreeMap<(i64, &str), i64> = Default::default();
+        for (at, b) in &self.fragment_done {
+            let week = week_start_at(*at, self.utc_offset);
+            let e = last.entry((week, b.as_str())).or_insert(*at);
+            *e = (*e).max(*at);
+        }
+        last.into_iter()
+            .map(|((_, b), at)| (at, b.to_string()))
+            .collect()
     }
 
     /// The week's [`VOID_FRAGMENT`]s: one for each raid whose fragment task
@@ -936,18 +996,10 @@ impl LockoutTracker {
     fn void_fragment(&self, week_start: i64) -> VoidCurrency {
         let week_end = week_start + 7 * DAY;
         let in_week = |t: i64| t >= week_start && t < week_end;
-        let mut last: std::collections::BTreeMap<(i64, &str), i64> = Default::default();
-        for (at, b) in &self.fragment_done {
-            let week = week_start_at(*at, self.utc_offset);
-            let e = last.entry((week, b.as_str())).or_insert(*at);
-            *e = (*e).max(*at);
-        }
-        let mut all: Vec<VoidGrant> = last
+        let mut all: Vec<VoidGrant> = self
+            .fragment_completions()
             .into_iter()
-            .map(|((_, b), at)| VoidGrant {
-                at,
-                boss: Some(b.to_string()),
-            })
+            .map(|(at, b)| VoidGrant { at, boss: Some(b) })
             .collect();
         for at in &self.fragment_grants {
             if !self.fragment_done.iter().any(|(t, _)| t == at) {
@@ -1288,6 +1340,41 @@ mod tests {
         assert_eq!(next.remaining, VOID_CURRENCY_CAP);
     }
 
+    /// Kunark raids pay Void-Touched Potential with no line, under the cap
+    /// every raid shares: after three classic grants a Kunark raid pays none.
+    #[test]
+    fn a_kunark_raid_pays_void_touched_potential_under_the_shared_cap() {
+        let mut t = LockoutTracker::new();
+        let task = "Fragment of the Void - Veeshans Guardians - Weekly";
+        // Three updates, one a guardian: one raid, one reward.
+        for at in [TUE_RESET + 100, TUE_RESET + 200, TUE_RESET + 300] {
+            t.on_task_updated(at, task);
+        }
+        t.on_task_updated(TUE_RESET + 900, "Fragment of the Void - Trakanon - Weekly");
+        let v = t.report(TUE_RESET + 1000).void_currency;
+        assert_eq!(v.earned_this_week, 2);
+        assert_eq!(v.this_week[0].at, TUE_RESET + 300);
+        // A classic grant makes three; a fourth raid's would pass the cap.
+        t.on_item_granted(TUE_RESET + 2000, VOID_CURRENCY);
+        t.on_task_updated(
+            TUE_RESET + 3000,
+            "Fragment of the Void - Venril Sathir - Weekly",
+        );
+        let v = t.report(TUE_RESET + 4000).void_currency;
+        assert_eq!((v.earned_this_week, v.remaining), (3, 0));
+
+        // Next week, three classic grants first leave a Kunark raid nothing.
+        let wk = TUE_RESET + 7 * DAY;
+        for i in 1..=3 {
+            t.on_item_granted(wk + i * 100, VOID_CURRENCY);
+        }
+        t.on_task_updated(wk + 1000, "Fragment of the Void - Trakanon - Weekly");
+        let v = t.report(wk + 2000).void_currency;
+        assert_eq!(v.earned_this_week, 3);
+        assert!(v.this_week.iter().all(|g| g.boss.is_none()));
+        assert_eq!(v.all_time, 6);
+    }
+
     /// The reward line names no source; the task does. Zoning in assigns
     /// `Potential of the Void - <boss> - Weekly`, and it completes on the same
     /// second the item arrives.
@@ -1364,8 +1451,8 @@ mod tests {
     }
 
     /// Trakanon's weekly task pays a Void Fragment of the Beyond, with no
-    /// grant line: the completion is the reward. Two a week, kept apart from
-    /// Void-Touched Potential.
+    /// grant line: the completion is the reward. Two a week, under a cap of its
+    /// own apart from Void-Touched Potential's.
     #[test]
     fn a_fragment_task_counts_against_its_own_cap() {
         let mut t = LockoutTracker::new();
@@ -1386,7 +1473,12 @@ mod tests {
             Some("Trakanon")
         );
         assert!(r.void_fragment.open_this_week.is_empty());
-        assert_eq!(r.void_currency.earned_this_week, 0, "not Void-Touched");
+        // Every raid pays Void-Touched Potential too, a Kunark one silently.
+        assert_eq!(r.void_currency.earned_this_week, 1);
+        assert_eq!(
+            r.void_currency.this_week[0].boss.as_deref(),
+            Some("Trakanon")
+        );
 
         // A grant line on the same second is the same fragment, not a second.
         t.on_item_granted(at, VOID_FRAGMENT);

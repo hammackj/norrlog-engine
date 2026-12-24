@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Kunark raids count toward Void-Touched Potential** (Legends). Every raid
+  pays it, three a week under one cap, but a Kunark raid writes no line for
+  it, only its fragment task's update. That update now counts one, while the
+  week is under three.
+
 ## 0.6.1 (2026-12-23)
 
 - **Classes level together** (Legends, the player's word): a ding the
