@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.2 (2026-12-24)
 
 - **Kunark raids count toward Void-Touched Potential** (Legends). Every raid
   pays it, three a week under one cap, but a Kunark raid writes no line for
