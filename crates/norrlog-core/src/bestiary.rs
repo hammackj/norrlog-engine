@@ -386,6 +386,15 @@ pub struct BestiaryReport {
     /// stored rows sets it. False from daemons that predate the flag.
     #[serde(default)]
     pub partial: bool,
+    /// What the report was made from: a daemon asked again with the same
+    /// stamp has nothing new and answers [`BestiaryReport::unchanged`].
+    /// Empty from the engine's own report and from older daemons.
+    #[serde(default)]
+    pub stamp: String,
+    /// True when the asker's stamp is still current: `npcs` is then empty
+    /// and the report it already holds stands.
+    #[serde(default)]
+    pub unchanged: bool,
 }
 
 /// Accumulates creature profiles.
@@ -808,7 +817,7 @@ impl Bestiary {
         BestiaryReport {
             game: self.game,
             npcs,
-            partial: false,
+            ..Default::default()
         }
     }
 }

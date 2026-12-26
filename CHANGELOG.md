@@ -9,7 +9,8 @@
   Profiles now carry `drops` (`NpcDrop`), joined from what a reader holds of
   the loot by `norrlog_engine::attach_drops`. `Engine::bestiary_report`,
   `bestiary_health_samples` and `considers_seen` expose it;
-  `norrlog_api` re-exports the types and `MAX_TIER`.
+  `norrlog_api` re-exports the types and `MAX_TIER`. `BestiaryReport`
+  carries a `stamp` and `unchanged`, so a reader can ask again cheaply.
 
 ## 0.6.2 (2026-12-24)
 
