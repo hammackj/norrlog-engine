@@ -17,6 +17,22 @@ pub fn canonical_npc(name: &str) -> &str {
     n
 }
 
+/// The article the client put in front of this name, lowercased, or `""`.
+///
+/// Lowercased because a capital here is grammar rather than the name: the
+/// same creature is "A lesser mummy" at the start of a line and "a lesser
+/// mummy" in the middle of one. Read rather than derived: the client is the
+/// authority on whether it wrote "a" or "an".
+pub fn npc_article(name: &str) -> &'static str {
+    let n = name.trim();
+    for (prefix, article) in [("a ", "a"), ("an ", "an"), ("A ", "a"), ("An ", "an")] {
+        if n.strip_prefix(prefix).is_some() {
+            return article;
+        }
+    }
+    ""
+}
+
 /// Split an item name into its base name and the `+N` grade rolled onto it.
 ///
 /// Only a trailing `+` followed by digits counts, so a name that merely

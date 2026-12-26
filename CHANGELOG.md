@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **The bestiary returns.** `norrlog_core::bestiary` (removed in 0.5.0) is
+  back and fed by the engine: per creature, place and tier, its kills, the
+  damage it took (health spread), its melee against you per level and
+  stance, its spells, the levels considers showed, and deaths to it.
+  Profiles now carry `drops` (`NpcDrop`), joined from what a reader holds of
+  the loot by `norrlog_engine::attach_drops`. `Engine::bestiary_report`,
+  `bestiary_health_samples` and `considers_seen` expose it;
+  `norrlog_api` re-exports the types and `MAX_TIER`.
+
 ## 0.6.2 (2026-12-24)
 
 - **Kunark raids count toward Void-Touched Potential** (Legends). Every raid

@@ -26,6 +26,7 @@
 //! ```
 
 pub mod alert;
+pub mod bestiary;
 pub mod class;
 pub mod class_module;
 pub mod classlevel;

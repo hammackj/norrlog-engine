@@ -20,6 +20,10 @@ impl Engine {
         // A tick of your own heal over time or dot: still running on them.
         self.note_own_ticks(&entry);
 
+        // Before the event moves the fight on: a creature's damage belongs
+        // to the zone and level it happened at.
+        self.note_bestiary(&entry);
+
         self.apply_event(&entry, line_gap);
 
         // Loot, coin, motes and the Sky quests, after `on_looted` has made

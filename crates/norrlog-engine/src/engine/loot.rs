@@ -34,10 +34,12 @@ impl Engine {
             coin,
             self.sky.turn_in_log().len(),
         ) + &format!(
-            ":{}:{}:{}",
+            ":{}:{}:{}:b{}:{}",
             self.crawls.runs().len(),
             self.level_log.len(),
-            self.lockouts.size()
+            self.lockouts.size(),
+            self.bestiary.size(),
+            self.considers.len()
         )
     }
 
@@ -132,6 +134,7 @@ impl Engine {
 
     /// Note a level this log stated.
     pub(super) fn note_level(&mut self, at: i64, level: u32) {
+        self.note_bestiary_level(level);
         if self.level_log.last().map(|(_, l)| *l) != Some(level) {
             self.level_log.push((at, level));
         }

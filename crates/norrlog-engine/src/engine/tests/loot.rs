@@ -302,3 +302,51 @@ fn a_crawl_takes_the_last_level_the_log_stated_or_none() {
     assert_eq!(levels, [None, Some(52)]);
     assert_eq!(e.crawl_runs()[1].total_motes(), 1);
 }
+
+/// The bestiary files a creature per place and tier, with what it did to you,
+/// its kills, and what was seen on its corpse against those kills.
+#[test]
+fn the_bestiary_keeps_a_creature_per_tier_with_its_drops() {
+    let mut e = Engine::new("Tharn".to_string(), SpellDb::empty());
+    feed(
+        &mut e,
+        &[
+            "[Tue Jul 28 14:00:00 2026] You have entered The Plane of Hate - Solo 2 (Empowered).",
+            "[Tue Jul 28 14:00:01 2026] You slash a hate fiend for 300 points of damage.",
+            "[Tue Jul 28 14:00:02 2026] A hate fiend hits YOU for 120 points of damage.",
+            "[Tue Jul 28 14:00:03 2026] A hate fiend tries to hit YOU, but misses!",
+            "[Tue Jul 28 14:00:04 2026] You slash a hate fiend for 200 points of damage.",
+            "[Tue Jul 28 14:00:05 2026] You have slain a hate fiend!",
+            "[Tue Jul 28 14:00:06 2026] --You have looted a Hateful Ember from a hate fiend's corpse.--",
+            "[Tue Jul 28 14:00:10 2026] You slash a hate fiend for 500 points of damage.",
+            "[Tue Jul 28 14:00:11 2026] You have slain a hate fiend!",
+            "[Tue Jul 28 14:00:12 2026] --You left a Hateful Ember on a hate fiend.--",
+            "[Tue Jul 28 14:01:00 2026] You have entered The Plane of Hate - Solo 0 (Normal).",
+            "[Tue Jul 28 14:01:01 2026] You slash a hate fiend for 300 points of damage.",
+            "[Tue Jul 28 14:01:02 2026] You have slain a hate fiend!",
+        ],
+    );
+    let mut npcs = e.bestiary_report().npcs;
+    attach_drops(&mut npcs, &[&e.sightings()]);
+    let fiends: Vec<_> = npcs
+        .iter()
+        .filter(|p| p.identity() == "hate fiend")
+        .collect();
+    assert_eq!(fiends.len(), 2, "one creature at two tiers is two entries");
+    let hard = fiends.iter().find(|p| p.difficulty == 2).unwrap();
+    assert_eq!(hard.kills, 2);
+    assert_eq!(hard.max_hit, 120);
+    assert_eq!(hard.health_median, 500);
+    let ember = &hard.drops[0];
+    assert_eq!(
+        (ember.item.as_str(), ember.taken, ember.left),
+        ("Hateful Ember", 1, 1)
+    );
+    assert_eq!(ember.rate, Some(1.0), "seen on both corpses");
+    let easy = fiends.iter().find(|p| p.difficulty == 0).unwrap();
+    assert_eq!(easy.kills, 1);
+    assert!(
+        easy.drops.is_empty(),
+        "the ember was never seen at this tier"
+    );
+}

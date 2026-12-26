@@ -177,6 +177,7 @@ impl Engine {
                 .is_some_and(|s| s.damaged_by_you);
             if killer.as_ref().is_some_and(|k| k.is_you()) || fought_it {
                 let name = victim.display(&self.player);
+                self.note_bestiary_kill(entry.timestamp, &name);
                 // A Sky island's named is routinely finished by a charmed
                 // pet, so it is counted on participation too.
                 self.sky.on_kill(entry.timestamp, &name);

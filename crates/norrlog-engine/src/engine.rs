@@ -98,6 +98,7 @@ pub struct BuffInfo {
     pub beneficial: bool,
 }
 
+pub use bestiary::attach_drops;
 pub use loot::{
     loot_detail, loot_tally, KillCount, LeftRecord, LeftSighting, LootSighting, Sightings,
 };
@@ -354,6 +355,16 @@ pub struct Engine {
     /// Which game the log is from.
     #[serde(default)]
     game: Game,
+    /// What each creature fought was like; see [`norrlog_core::bestiary`].
+    #[serde(default)]
+    bestiary: norrlog_core::bestiary::Bestiary,
+    /// Names the client has called people (`Targeted (Player):`), lowercased,
+    /// kept out of the bestiary beside the roster's.
+    #[serde(default)]
+    people: std::collections::BTreeSet<String>,
+    /// The levels considers showed, per creature.
+    #[serde(default)]
+    considers: norrlog_core::bestiary::ConsiderSeen,
     encounters: Vec<Encounter>,
     /// The last item looted, so one picked up just after its fight closed
     /// can still join that fight.
@@ -551,6 +562,9 @@ impl Engine {
             charm_failures: Vec::new(),
             last_charm_attempt: None,
             game,
+            bestiary: norrlog_core::bestiary::Bestiary::new(game, &player),
+            people: Default::default(),
+            considers: Default::default(),
             encounters: Vec::new(),
             last_loot: None,
             settled: FightSums::default(),
@@ -1102,6 +1116,7 @@ impl Engine {
     }
 }
 
+mod bestiary;
 mod charm;
 mod class_panel;
 mod dispatch;

@@ -429,6 +429,12 @@ pub struct LootTally {
 // ---------------------------------------------------------------------------
 // Sky: `GET /api/sky`, the Plane of Sky quests (EverQuest Legends).
 
+// Bestiary: `GET /api/bestiary` is core's report, merged across the
+// followed character's logs (its aliases' and older logs too), with what was
+// seen on each creature's corpse.
+pub use norrlog_core::bestiary::{
+    BestiaryReport, ConsideredLevel, CreatureKind, MeleeAgainst, NpcCast, NpcDrop, NpcProfile,
+};
 pub use norrlog_core::crawl::{CrawlGroup, CrawlRun};
 /// `GET /api/lockouts`: the raid grid by tier, and the weekly void rewards.
 pub use norrlog_core::lockout::{
@@ -1272,7 +1278,7 @@ pub struct LinesReply {
     pub live: bool,
 }
 
-pub use norrlog_core::zone::{Mode, TIER_NAMES};
+pub use norrlog_core::zone::{Mode, MAX_TIER, TIER_NAMES};
 
 // ---------------------------------------------------------------------------
 // Log search: `GET /api/search`.
