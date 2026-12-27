@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.3 (2026-12-26)
 
 - **The bestiary returns.** `norrlog_core::bestiary` (removed in 0.5.0) is
   back and fed by the engine: per creature, place and tier, its kills, the
