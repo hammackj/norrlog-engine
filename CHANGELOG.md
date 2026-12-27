@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **A crawl run keeps what it gave.** `CrawlRun` now carries `kills`,
+  `deaths`, the experience its kills stated (`xp_gains`, `xp_milli` in
+  thousandths of a percent, `xp_unstated` for lines with no percentage),
+  `chest_xp` (the reward's experience line has no amount), `ability_points`,
+  `coin` and `items` besides motes. `Engine::loot_stamp` moves with them.
+- `CrawlReport` carries `now` and `week_start`, for filtering runs by time.
+
 ## 0.6.3 (2026-12-26)
 
 - **The bestiary returns.** `norrlog_core::bestiary` (removed in 0.5.0) is

@@ -1334,4 +1334,11 @@ pub struct CrawlReport {
     /// the field.
     #[serde(default)]
     pub every: Vec<CrawlRun>,
+    /// The daemon's clock, in log time (the player's clock read as UTC),
+    /// and when this game week began: what "today" and "this week" are
+    /// measured from. 0 from older daemons.
+    #[serde(default)]
+    pub now: i64,
+    #[serde(default)]
+    pub week_start: i64,
 }

@@ -19,18 +19,21 @@
 //! not. A stay that never completes is not a crawl as far as the log can
 //! tell (instances are also made just to farm), and is not reported.
 
-use crate::event::{Event, LogEntry};
+use crate::event::{Actor, Event, LogEntry};
 use crate::zone::Zone;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const COMPLETED: &str = "You have completed the Dungeon Crawl";
 
+/// The reward chest's experience: the line gives no amount.
+const CHEST_XP: &str = "You gained reward experience from the Dungeon Crawl";
+
 /// A stay left unfinished this long is forgotten rather than resumed.
 const STALE_SECONDS: i64 = 6 * 3600;
 
 /// One completed dungeon crawl.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrawlRun {
     /// The place, with the mode and tier taken off.
     pub zone: String,
@@ -47,6 +50,34 @@ pub struct CrawlRun {
     pub level: Option<u32>,
     /// Motes looted in the instance, by name.
     pub motes: BTreeMap<String, u64>,
+    /// Creatures you landed the killing blow on.
+    #[serde(default)]
+    pub kills: u32,
+    /// Times you died in it.
+    #[serde(default)]
+    pub deaths: u32,
+    /// Experience lines from kills, and the share of a level they stated,
+    /// in thousandths of a percent (the client writes three decimals). A
+    /// line with no percentage (the client's setting) is counted in
+    /// `xp_unstated` and adds nothing to `xp_milli`.
+    #[serde(default)]
+    pub xp_gains: u32,
+    #[serde(default)]
+    pub xp_milli: u64,
+    #[serde(default)]
+    pub xp_unstated: u32,
+    /// Whether the reward chest gave experience. The line has no amount.
+    #[serde(default)]
+    pub chest_xp: bool,
+    /// Ability points earned in it.
+    #[serde(default)]
+    pub ability_points: u32,
+    /// Coin looted in it, in copper.
+    #[serde(default)]
+    pub coin: u64,
+    /// Items looted in it other than motes, counting stacks.
+    #[serde(default)]
+    pub items: u64,
 }
 
 impl CrawlRun {
@@ -95,15 +126,57 @@ impl CrawlTracker {
         let at = entry.timestamp;
         match &entry.event {
             Event::ZoneChange { zone } => self.on_zone(at, zone),
-            Event::Loot { item, quantity, .. } if is_mote(item) => {
-                if let Some(s) = self.inside.as_ref().and_then(|l| self.open.get_mut(l)) {
-                    *s.run.motes.entry(item.clone()).or_default() += *quantity;
+            Event::Loot { item, quantity, .. } => {
+                if let Some(s) = self.stay() {
+                    if is_mote(item) {
+                        *s.run.motes.entry(item.clone()).or_default() += *quantity;
+                    } else {
+                        s.run.items += *quantity;
+                    }
+                    s.seen = at;
+                }
+            }
+            Event::Death { victim, killer } => {
+                if let Some(s) = self.stay() {
+                    if victim.is_you() {
+                        s.run.deaths += 1;
+                    } else if killer.as_ref().is_some_and(Actor::is_you) {
+                        s.run.kills += 1;
+                    }
+                    s.seen = at;
+                }
+            }
+            Event::Experience { percent, .. } => {
+                if let Some(s) = self.stay() {
+                    s.run.xp_gains += 1;
+                    if *percent > 0.0 {
+                        s.run.xp_milli += (percent * 1000.0).round() as u64;
+                    } else {
+                        s.run.xp_unstated += 1;
+                    }
+                    s.seen = at;
+                }
+            }
+            Event::AbilityPointsGained { points, .. } => {
+                if let Some(s) = self.stay() {
+                    s.run.ability_points += *points;
+                    s.seen = at;
+                }
+            }
+            Event::CoinLoot { coin } => {
+                if let Some(s) = self.stay() {
+                    s.run.coin += coin.as_copper();
                     s.seen = at;
                 }
             }
             _ => {
                 let text = crate::alert::strip_timestamp(&entry.raw);
-                if text.starts_with(COMPLETED) {
+                if text.starts_with(CHEST_XP) {
+                    if let Some(s) = self.stay() {
+                        s.run.chest_xp = true;
+                        s.seen = at;
+                    }
+                } else if text.starts_with(COMPLETED) {
                     if let Some(s) = self.inside.as_ref().and_then(|l| self.open.get_mut(l)) {
                         if !s.done {
                             s.done = true;
@@ -130,6 +203,11 @@ impl CrawlTracker {
         }
     }
 
+    /// The stay you are in now.
+    fn stay(&mut self) -> Option<&mut Stay> {
+        self.inside.as_ref().and_then(|l| self.open.get_mut(l))
+    }
+
     fn on_zone(&mut self, at: i64, label: &str) {
         if self.inside.as_deref() == Some(label) {
             return;
@@ -152,6 +230,7 @@ impl CrawlTracker {
                 completed: 0,
                 level: None,
                 motes: BTreeMap::new(),
+                ..Default::default()
             },
             seen: at,
             done: false,
@@ -350,6 +429,7 @@ mod tests {
             completed,
             level: None,
             motes: BTreeMap::new(),
+            ..Default::default()
         };
         let runs = [
             run("The Ruins of Old Guk", 1, 1_000),
@@ -374,6 +454,47 @@ mod tests {
             Some("Nektropos Castle")
         );
         assert_eq!(reincarnation_dungeon("Solusek's Eye"), None);
+    }
+
+    /// A run keeps its kills, experience, the chest's experience, ability
+    /// points, coin and items beside its motes; what happens outside it
+    /// does not count.
+    #[test]
+    fn a_run_keeps_its_experience_kills_coin_and_items() {
+        let mut t = CrawlTracker::new();
+        feed(
+            &mut t,
+            &[
+                "[Fri Dec 25 10:00:00 2026] You gain experience! (0.500%)",
+                "[Fri Dec 25 10:00:10 2026] You have entered The Ruins of Old Guk 2 (Adaptive).",
+                "[Fri Dec 25 10:01:00 2026] You have slain a froglok krup knight!",
+                "[Fri Dec 25 10:01:00 2026] You gain experience! (0.269%)",
+                "[Fri Dec 25 10:01:01 2026] You receive 5 platinum, 8 gold, 1 silver and 5 copper from the corpse.",
+                "[Fri Dec 25 10:02:00 2026] a froglok krup knight has been slain by Arela!",
+                "[Fri Dec 25 10:02:00 2026] You gain experience (with a bonus)! (0.031%)",
+                "[Fri Dec 25 10:03:00 2026] You have slain a froglok shin knight!",
+                "[Fri Dec 25 10:03:00 2026] You gain experience!",
+                "[Fri Dec 25 10:03:05 2026] --You have looted 2 Phosphorous Powder from a froglok shin knight's corpse.--",
+                "[Fri Dec 25 10:04:00 2026] You have been slain by a froglok shin knight!",
+                "[Fri Dec 25 10:20:00 2026] You have completed the Dungeon Crawl and earned reward loot!",
+                "[Fri Dec 25 10:20:00 2026] You gained reward experience from the Dungeon Crawl!",
+                "[Fri Dec 25 10:20:00 2026] You have gained an ability point!  You now have 4 ability points.",
+                "[Fri Dec 25 10:20:01 2026] You looted a Mote of Minor Potential from Reward Chest and stored it in your currency",
+                "[Fri Dec 25 10:21:00 2026] You have entered The Ruins of Old Guk.",
+                "[Fri Dec 25 10:22:00 2026] You gain experience! (1.000%)",
+            ],
+            20,
+        );
+        let runs = t.runs();
+        assert_eq!(runs.len(), 1, "{runs:#?}");
+        let r = &runs[0];
+        assert_eq!((r.kills, r.deaths), (2, 1), "Arela's kill is not yours");
+        assert_eq!((r.xp_gains, r.xp_milli, r.xp_unstated), (3, 300, 1));
+        assert!(r.chest_xp);
+        assert_eq!(r.ability_points, 1);
+        assert_eq!(r.coin, 5815);
+        assert_eq!(r.items, 2);
+        assert_eq!(r.total_motes(), 1);
     }
 
     #[test]
@@ -542,6 +663,7 @@ mod summary_tests {
             completed: minutes * 60,
             level,
             motes: [("Mote of Major Potential".to_string(), motes)].into(),
+            ..Default::default()
         }
     }
 

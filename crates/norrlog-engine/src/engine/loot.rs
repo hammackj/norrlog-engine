@@ -40,7 +40,18 @@ impl Engine {
             self.lockouts.size(),
             self.bestiary.size(),
             self.considers.len()
-        )
+        ) + &format!(":c{}", self.crawl_stamp())
+    }
+
+    /// What the crawl runs gave besides their count: their kills and
+    /// experience lines, so a stored run is written again once it carries
+    /// them.
+    fn crawl_stamp(&self) -> u64 {
+        self.crawls
+            .runs()
+            .iter()
+            .map(|r| u64::from(r.kills) + u64::from(r.xp_gains) + r.items)
+            .sum()
     }
 
     /// What this log saw drop, taken or left, with where, and the deaths in
