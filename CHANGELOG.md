@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.4 (2026-12-27)
 
 - **A crawl run keeps what it gave.** `CrawlRun` now carries `kills`,
   `deaths`, the experience its kills stated (`xp_gains`, `xp_milli` in
