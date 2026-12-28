@@ -230,3 +230,33 @@ fn deaths_reach_the_totals() {
     assert_eq!(v["deaths"].as_u64(), Some(1), "{v}");
     assert_eq!(e.incoming_report(None).deaths, 1);
 }
+
+/// A rare a consider named dies in your own instance: the snapshot times
+/// its respawn while you are there, Kunark's longer than classic's. A
+/// creature never called rare, or one dying in the open zone, is not timed.
+#[test]
+fn a_rare_killed_in_your_instance_is_timed_on_the_snapshot() {
+    let mut e = engine();
+    feed(
+        &mut e,
+        &[
+            "[Mon Dec 28 10:00:00 2026] You have entered Karnor's Castle - Solo.",
+            "[Mon Dec 28 10:00:05 2026] A drolvarg captain - a rare creature - scowls at you, ready to attack -- looks kind of dangerous. (Lvl: 52)",
+            "[Mon Dec 28 10:00:10 2026] You slash a drolvarg captain for 100 points of damage.",
+            "[Mon Dec 28 10:00:20 2026] You have slain a drolvarg captain!",
+            "[Mon Dec 28 10:00:30 2026] You slash a drolvarg warrior for 100 points of damage.",
+            "[Mon Dec 28 10:00:40 2026] You have slain a drolvarg warrior!",
+        ],
+    );
+    let s = e.snapshot(5);
+    assert_eq!(s.rare_timers.len(), 1, "{:?}", s.rare_timers);
+    let t = &s.rare_timers[0];
+    assert_eq!(t.name.to_lowercase(), "a drolvarg captain");
+    assert_eq!(t.respawn - t.killed, 22 * 60);
+
+    feed(
+        &mut e,
+        &["[Mon Dec 28 10:02:00 2026] You have entered Karnor's Castle."],
+    );
+    assert!(e.snapshot(5).rare_timers.is_empty(), "not shown outside");
+}

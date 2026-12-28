@@ -436,6 +436,7 @@ pub use norrlog_core::bestiary::{
     BestiaryReport, ConsideredLevel, CreatureKind, MeleeAgainst, NpcCast, NpcDrop, NpcProfile,
 };
 pub use norrlog_core::crawl::{CrawlGroup, CrawlRun, LiveCrawl};
+pub use norrlog_core::rare::RareTimer;
 /// `GET /api/lockouts`: the raid grid by tier, and the weekly void rewards.
 pub use norrlog_core::lockout::{
     LockoutCell, LockoutReport, Reincarnation, ReincarnationStep, VoidCurrency, VoidGrant, VoidTask,

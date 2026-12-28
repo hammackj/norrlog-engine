@@ -15,6 +15,11 @@
 - **A run's coin counts auto-sold loot.** `CrawlRun::coin` adds what loot
   sold for on pickup, and `sold_coin` is that part of it. The loot stamp
   moves with it, so stored runs are counted again.
+- **Rare spawn timers.** `norrlog_core::rare` times the respawn of a rare
+  (a creature a consider called "a rare creature") killed in your own
+  instance ("<place> - Solo" or "- Group", not a crawl): 9 minutes in the
+  classic zones, 22 in Kunark's (`KUNARK_ZONES`). The snapshot carries the
+  zone you are in as `rare_timers`.
 
 ## 0.6.4 (2026-12-27)
 

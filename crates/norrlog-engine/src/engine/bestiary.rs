@@ -126,6 +126,26 @@ impl Engine {
         self.bestiary.on_level(level);
     }
 
+    /// A creature a consider called rare died: in your own instance, its
+    /// respawn is timed.
+    pub(super) fn note_rare(&mut self, entry: &LogEntry) {
+        let Event::Death {
+            victim: Actor::Named(name),
+            ..
+        } = &entry.event
+        else {
+            return;
+        };
+        let rare = self
+            .considers
+            .get(&norrlog_core::bestiary::consider_key(name))
+            .is_some_and(|c| c.1);
+        if let (true, Some(zone)) = (rare, self.tracker.current_zone()) {
+            let zone = zone.to_string();
+            self.rare_timers.on_kill(entry.timestamp, &zone, name);
+        }
+    }
+
     /// A creature you took part in killing.
     pub(super) fn note_bestiary_kill(&mut self, at: i64, name: &str) {
         if !self.not_a_creature(name) {

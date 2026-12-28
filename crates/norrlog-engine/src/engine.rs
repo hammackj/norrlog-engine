@@ -226,6 +226,10 @@ pub struct Snapshot {
     /// far, until you leave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl: Option<norrlog_core::crawl::LiveCrawl>,
+    /// Rares killed in the instance you are in (your own, not a crawl),
+    /// soonest back first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rare_timers: Vec<norrlog_core::rare::RareTimer>,
 }
 
 /// How many past fires ride along on each snapshot.
@@ -418,6 +422,9 @@ pub struct Engine {
     /// Dungeon crawls: each completed run and its motes.
     #[serde(default)]
     crawls: norrlog_core::crawl::CrawlTracker,
+    /// Rares killed in your own instances, and when they should be back.
+    #[serde(default)]
+    rare_timers: norrlog_core::rare::RareTimers,
     player: String,
     last_timestamp: i64,
     /// When the current play session began.
@@ -582,6 +589,7 @@ impl Engine {
             level_log: Vec::new(),
             sky: norrlog_core::skyquest::SkyTracker::new(),
             crawls: norrlog_core::crawl::CrawlTracker::new(),
+            rare_timers: Default::default(),
             lockouts: norrlog_core::lockout::LockoutTracker::new(),
             // Hand-made state that nothing can regenerate, so it sits with the
             // buff marks in the config directory rather than beside the

@@ -30,6 +30,9 @@ impl Engine {
         // the line's loot record.
         self.note_loot(&entry);
 
+        // A rare's death in your own instance starts its respawn timer.
+        self.note_rare(&entry);
+
         if let Some(done) = self.tracker.push(&entry) {
             self.push_encounter(done);
         }

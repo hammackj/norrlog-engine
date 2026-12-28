@@ -44,6 +44,7 @@ pub mod on_others;
 pub mod parser;
 pub mod procs;
 pub mod profile;
+pub mod rare;
 pub mod roster;
 pub mod skyquest;
 pub mod spell;

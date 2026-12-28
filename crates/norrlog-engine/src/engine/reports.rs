@@ -400,6 +400,9 @@ impl Engine {
             alert_seq: self.alerts.seq(),
             class_panel,
             crawl: self.crawls.current(),
+            rare_timers: self
+                .rare_timers
+                .current(self.tracker.current_zone(), self.last_timestamp),
         }
     }
 }
