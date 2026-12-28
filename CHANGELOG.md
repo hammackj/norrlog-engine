@@ -12,6 +12,9 @@
   being removed (a death, the bank), the run is still `current`, with
   `away` set. `CrawlTracker::set_you` names you; a groupmate's removal
   changes nothing.
+- **A run's coin counts auto-sold loot.** `CrawlRun::coin` adds what loot
+  sold for on pickup, and `sold_coin` is that part of it. The loot stamp
+  moves with it, so stored runs are counted again.
 
 ## 0.6.4 (2026-12-27)
 

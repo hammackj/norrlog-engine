@@ -50,7 +50,7 @@ impl Engine {
         self.crawls
             .runs()
             .iter()
-            .map(|r| u64::from(r.kills) + u64::from(r.xp_gains) + r.items)
+            .map(|r| u64::from(r.kills) + u64::from(r.xp_gains) + r.items + r.sold_coin)
             .sum()
     }
 

@@ -72,9 +72,13 @@ pub struct CrawlRun {
     /// Ability points earned in it.
     #[serde(default)]
     pub ability_points: u32,
-    /// Coin looted in it, in copper.
+    /// Coin it gave, in copper: from corpses, and loot auto-sold on
+    /// pickup.
     #[serde(default)]
     pub coin: u64,
+    /// The part of `coin` from auto-sold loot.
+    #[serde(default)]
+    pub sold_coin: u64,
     /// Items looted in it other than motes, counting stacks.
     #[serde(default)]
     pub items: u64,
@@ -192,12 +196,21 @@ impl CrawlTracker {
         self.last = self.last.max(at);
         match &entry.event {
             Event::ZoneChange { zone } => self.on_zone(at, zone),
-            Event::Loot { item, quantity, .. } => {
+            Event::Loot {
+                item,
+                quantity,
+                disposition,
+                ..
+            } => {
                 if let Some(s) = self.stay() {
                     if is_mote(item) {
                         *s.run.motes.entry(item.clone()).or_default() += *quantity;
                     } else {
                         s.run.items += *quantity;
+                    }
+                    if let crate::event::LootDisposition::Sold(c) = disposition {
+                        s.run.coin += c.as_copper();
+                        s.run.sold_coin += c.as_copper();
                     }
                     s.seen = at;
                 }
@@ -682,7 +695,7 @@ mod tests {
     }
 
     /// A run keeps its kills, experience, the chest's experience, ability
-    /// points, coin and items beside its motes; what happens outside it
+    /// points, coin (auto-sold loot's too) and items beside its motes; what happens outside it
     /// does not count.
     #[test]
     fn a_run_keeps_its_experience_kills_coin_and_items() {
@@ -700,6 +713,7 @@ mod tests {
                 "[Fri Dec 25 10:03:00 2026] You have slain a froglok shin knight!",
                 "[Fri Dec 25 10:03:00 2026] You gain experience!",
                 "[Fri Dec 25 10:03:05 2026] --You have looted 2 Phosphorous Powder from a froglok shin knight's corpse.--",
+                "[Fri Dec 25 10:03:06 2026] You looted a Froglok Tongue from a froglok shin knight's corpse and sold it for 3 platinum.",
                 "[Fri Dec 25 10:04:00 2026] You have been slain by a froglok shin knight!",
                 "[Fri Dec 25 10:20:00 2026] You have completed the Dungeon Crawl and earned reward loot!",
                 "[Fri Dec 25 10:20:00 2026] You gained reward experience from the Dungeon Crawl!",
@@ -717,8 +731,12 @@ mod tests {
         assert_eq!((r.xp_gains, r.xp_milli, r.xp_unstated), (3, 300, 1));
         assert!(r.chest_xp);
         assert_eq!(r.ability_points, 1);
-        assert_eq!(r.coin, 5815);
-        assert_eq!(r.items, 2);
+        assert_eq!(
+            (r.coin, r.sold_coin),
+            (8815, 3000),
+            "the corpse's coin and the auto-sold tongue"
+        );
+        assert_eq!(r.items, 3);
         assert_eq!(r.total_motes(), 1);
     }
 
