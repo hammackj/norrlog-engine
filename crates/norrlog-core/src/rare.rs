@@ -2,9 +2,11 @@
 //! when it should be back.
 //!
 //! Only in an instance made for you or your group ("Nagafen's Lair -
-//! Solo"), not the open world, where anyone can take it, and not a dungeon
-//! crawl (a tiered instance), which is run once. A rare is a creature a
-//! `/consider` has called "a rare creature"; the caller knows which.
+//! Solo", "The Ruins of Sebilis 1 (Awakened)"), not the open world, where
+//! anyone can take it. A tiered instance may be a dungeon crawl or made to
+//! farm: the log tells them apart only once a crawl completes, so both are
+//! timed. A rare is a creature a `/consider` has called "a rare creature";
+//! the caller knows which.
 //!
 //! The respawn times are the player's (2026-12-28): 9 minutes in the
 //! classic zones and 22 in Kunark's. The log never states one.
@@ -65,11 +67,11 @@ pub fn respawn_secs(place: &str) -> i64 {
     }
 }
 
-/// Whether a zone label is an instance of your own, solo or group, that is
-/// not a dungeon crawl.
+/// Whether a zone label is an instance of your own: solo, group or
+/// tiered.
 pub fn is_own_instance(label: &str) -> bool {
     let z = Zone::parse(label);
-    matches!(z.mode, Mode::Solo | Mode::Group) && z.difficulty == 0 && z.modifier.is_none()
+    matches!(z.mode, Mode::Solo | Mode::Group) || z.modifier.is_some()
 }
 
 /// One rare's death and when it should respawn.
@@ -138,7 +140,10 @@ mod tests {
         assert!(is_own_instance("Nagafen's Lair - Solo"));
         assert!(is_own_instance("The Plane of Fear - Group"));
         assert!(!is_own_instance("Nagafen's Lair"), "the open zone");
-        assert!(!is_own_instance("The Plane of Hate 4 (Refined)"), "a crawl");
+        assert!(
+            is_own_instance("The Ruins of Sebilis 1 (Awakened)"),
+            "tiered: a crawl, or farmed"
+        );
     }
 
     /// A rare's timer is kept for the instance it died in, replaced when it
@@ -150,7 +155,6 @@ mod tests {
         let solo = "Karnor's Castle - Solo";
         t.on_kill(1000, solo, "Venril Sathir's Guard");
         t.on_kill(1000, "Karnor's Castle", "Open World Rare");
-        t.on_kill(1000, "Chardok 1 (Awakened)", "Crawl Rare");
         t.on_kill(1100, "Nagafen's Lair - Solo", "Lord Nagafen's Kin");
         let now = t.current(Some(solo), 1200);
         assert_eq!(now.len(), 1);

@@ -17,7 +17,8 @@
   moves with it, so stored runs are counted again.
 - **Rare spawn timers.** `norrlog_core::rare` times the respawn of a rare
   (a creature a consider called "a rare creature") killed in your own
-  instance ("<place> - Solo" or "- Group", not a crawl): 9 minutes in the
+  instance ("<place> - Solo", "- Group" or tiered; a tiered one may be a
+  crawl or farmed, which the log cannot tell apart): 9 minutes in the
   classic zones, 22 in Kunark's (`KUNARK_ZONES`). The snapshot carries the
   zone you are in as `rare_timers`.
 
