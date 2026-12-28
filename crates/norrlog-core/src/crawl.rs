@@ -105,6 +105,10 @@ struct Stay {
 pub struct LiveCrawl {
     pub run: CrawlRun,
     pub done: bool,
+    /// You stepped out of it (a death, a trip to the bank) and have not
+    /// been removed: going back in is the same run.
+    #[serde(default)]
+    pub away: bool,
 }
 
 /// Follows instance stays and keeps the completed crawls.
@@ -118,6 +122,13 @@ pub struct CrawlTracker {
     /// The place of the last "creating instance" line, until you enter it.
     #[serde(default)]
     creating: Option<String>,
+    /// Your name, for the client's "<name> has been removed from <place>."
+    /// A groupmate's removal leaves the instance to you.
+    #[serde(skip)]
+    you: String,
+    /// The newest line's time, to leave out a stay gone stale.
+    #[serde(default)]
+    last: i64,
 }
 
 impl CrawlTracker {
@@ -140,17 +151,45 @@ impl CrawlTracker {
     /// The crawl you are in now, done or not, if this is one. An open zone
     /// is followed as a stay too (instances of it are made later) but is
     /// not a crawl.
+    ///
+    /// Outside every instance, the newest unfinished one you have not been
+    /// removed from is still yours to go back to, and is given as `away`.
     pub fn current(&self) -> Option<LiveCrawl> {
-        let s = self.inside.as_ref().and_then(|l| self.open.get(l))?;
-        (s.instanced || s.done).then(|| LiveCrawl {
-            run: s.run.clone(),
-            done: s.done,
-        })
+        if let Some(s) = self.inside.as_ref().and_then(|l| self.open.get(l)) {
+            if s.instanced || s.done {
+                return Some(LiveCrawl {
+                    run: s.run.clone(),
+                    done: s.done,
+                    away: false,
+                });
+            }
+        }
+        self.open
+            .iter()
+            .filter(|(l, s)| {
+                s.instanced
+                    && self.inside.as_ref() != Some(*l)
+                    && self.last - s.seen < STALE_SECONDS
+            })
+            .max_by_key(|(_, s)| s.seen)
+            .map(|(_, s)| LiveCrawl {
+                run: s.run.clone(),
+                done: s.done,
+                away: true,
+            })
+    }
+
+    /// Your name, so your removal from an instance ends its run.
+    pub fn set_you(&mut self, name: &str) {
+        if self.you != name {
+            self.you = name.to_string();
+        }
     }
 
     /// One line. `level` is asked only when a crawl completes.
     pub fn on_entry(&mut self, entry: &LogEntry, level: impl FnOnce() -> Option<u32>) {
         let at = entry.timestamp;
+        self.last = self.last.max(at);
         match &entry.event {
             Event::ZoneChange { zone } => self.on_zone(at, zone),
             Event::Loot { item, quantity, .. } => {
@@ -211,6 +250,19 @@ impl CrawlTracker {
                             s.run.level = level();
                         }
                         s.seen = at;
+                    }
+                } else if let Some(place) = self.removed(text) {
+                    // The instance is gone: its run ends here, kept if it
+                    // completed.
+                    let name = Zone::parse(&place).name;
+                    let gone: Vec<String> = self
+                        .open
+                        .iter()
+                        .filter(|(_, s)| s.instanced && s.run.zone.eq_ignore_ascii_case(&name))
+                        .map(|(l, _)| l.clone())
+                        .collect();
+                    for l in gone {
+                        self.close(&l);
                     }
                 } else if let Some(place) = created_instance(text) {
                     // A new instance of the place: an unfinished stay there
@@ -288,6 +340,18 @@ impl CrawlTracker {
         if self.inside.as_deref() == Some(label) {
             self.inside = None;
         }
+    }
+}
+
+impl CrawlTracker {
+    /// The place in "<you> has been removed from <place>.", when it is
+    /// you (or your name is not known yet).
+    fn removed(&self, text: &str) -> Option<String> {
+        let (who, place) = text.split_once(" has been removed from ")?;
+        if !self.you.is_empty() && !who.eq_ignore_ascii_case(&self.you) {
+            return None;
+        }
+        Some(place.trim().trim_end_matches('.').to_string())
     }
 }
 
@@ -458,7 +522,8 @@ mod tests {
 
     /// The crawl you are in is followed as it goes: a tiered instance from
     /// the first step in, a tier 0 one (the bare place name) only when its
-    /// instance was made; the open zone never.
+    /// instance was made; the open zone never. A completed run ends when
+    /// you leave it.
     #[test]
     fn the_crawl_in_progress_is_followed_until_you_leave() {
         let mut t = CrawlTracker::new();
@@ -469,7 +534,10 @@ mod tests {
             (4, 1, false)
         );
         feed(&mut t, &RUN[3..4], 30);
-        assert_eq!(t.current(), None, "the open zone is no crawl");
+        assert!(
+            t.current().is_some_and(|c| c.away),
+            "stepped out to the open zone, the run waits"
+        );
         feed(&mut t, &RUN[4..13], 30);
         let c = t.current().expect("taking the reward");
         assert!(c.done);
@@ -506,6 +574,73 @@ mod tests {
             (0, 1),
             "the kill outside is not counted"
         );
+    }
+
+    /// Stepping out keeps the run yours to go back to; being removed from
+    /// the instance ends it, unfinished runs dropped, completed ones kept.
+    /// A groupmate's removal changes nothing.
+    #[test]
+    fn leaving_a_crawl_and_being_removed_from_it() {
+        let mut t = CrawlTracker::new();
+        t.set_you("Tharn");
+        let start = [
+            "[Mon Dec 28 08:10:03 2026] You have entered The Plane of Hate.",
+            "[Mon Dec 28 08:10:16 2026] Player Tharn creating instance The Plane of Hate 8254.",
+            "[Mon Dec 28 08:10:36 2026] You have entered The Plane of Hate 4 (Refined).",
+            "[Mon Dec 28 08:20:00 2026] You have slain a spite golem!",
+        ];
+        feed(&mut t, &start, 48);
+        feed(
+            &mut t,
+            &[
+                "[Mon Dec 28 08:30:00 2026] Ossk has been removed from The Plane of Hate.",
+                "[Mon Dec 28 08:31:00 2026] You have entered The Plane of Hate.",
+            ],
+            48,
+        );
+        let c = t.current().expect("out, but not removed");
+        assert!(c.away && !c.done);
+        assert_eq!(c.run.kills, 1);
+        feed(
+            &mut t,
+            &[
+                "[Mon Dec 28 08:35:00 2026] You have entered The Plane of Hate 4 (Refined).",
+                "[Mon Dec 28 08:36:00 2026] You have slain a spite golem!",
+            ],
+            48,
+        );
+        let c = t.current().expect("back in");
+        assert!(!c.away);
+        assert_eq!(c.run.kills, 2, "the same run");
+        feed(
+            &mut t,
+            &[
+                "[Mon Dec 28 09:27:31 2026] Tharn has been removed from The Plane of Hate.",
+                "[Mon Dec 28 09:27:45 2026] You have entered The Plane of Hate.",
+                "[Mon Dec 28 09:30:00 2026] You have entered The Plane of Hate 4 (Refined).",
+            ],
+            48,
+        );
+        assert_eq!(
+            t.current().map(|c| c.run.kills),
+            Some(0),
+            "a fresh stay, not the removed run"
+        );
+        assert!(t.runs().is_empty(), "an unfinished run is not kept");
+
+        let mut t = CrawlTracker::new();
+        t.set_you("Tharn");
+        feed(&mut t, &start, 48);
+        feed(
+            &mut t,
+            &[
+                "[Mon Dec 28 08:40:00 2026] You have completed the Dungeon Crawl and earned reward loot!",
+                "[Mon Dec 28 08:41:00 2026] Tharn has been removed from The Plane of Hate.",
+            ],
+            48,
+        );
+        assert_eq!(t.current(), None);
+        assert_eq!(t.runs().len(), 1, "a completed run is kept");
     }
 
     #[test]

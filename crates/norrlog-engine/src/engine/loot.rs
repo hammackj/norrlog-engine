@@ -195,6 +195,7 @@ impl Engine {
         self.coin.on_entry(entry, self.tracker.current_zone());
         // Taken out so the level can be asked of the engine on completion.
         let mut crawls = std::mem::take(&mut self.crawls);
+        crawls.set_you(&self.player);
         crawls.on_entry(entry, || self.crawl_level());
         self.crawls = crawls;
         match &entry.event {

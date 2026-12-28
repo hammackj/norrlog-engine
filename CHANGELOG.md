@@ -7,6 +7,11 @@
   as a `LiveCrawl`; the snapshot carries it as `crawl`. A tier 0 crawl,
   whose zone name has no tier, counts once its "creating instance" line
   is seen; the open zone never does.
+- **Leaving a crawl.** "<you> has been removed from <place>." ends that
+  place's run: kept if it completed, dropped if not. Stepped out without
+  being removed (a death, the bank), the run is still `current`, with
+  `away` set. `CrawlTracker::set_you` names you; a groupmate's removal
+  changes nothing.
 
 ## 0.6.4 (2026-12-27)
 
