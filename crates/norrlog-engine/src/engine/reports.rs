@@ -399,6 +399,7 @@ impl Engine {
                 .since(self.alerts.seq().saturating_sub(SNAPSHOT_ALERTS)),
             alert_seq: self.alerts.seq(),
             class_panel,
+            crawl: self.crawls.current(),
         }
     }
 }

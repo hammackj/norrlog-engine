@@ -92,6 +92,19 @@ struct Stay {
     /// The last time anything happened in it, to forget an abandoned one.
     seen: i64,
     done: bool,
+    /// Whether this is an instance being run rather than the open zone: a
+    /// tiered label, or the place's "creating instance" line came just
+    /// before entering. A tier 0 crawl's label is the bare place name.
+    #[serde(default)]
+    instanced: bool,
+}
+
+/// The crawl you are in now: its totals so far, and whether the
+/// completion line has come (the reward chest is still being looted).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveCrawl {
+    pub run: CrawlRun,
+    pub done: bool,
 }
 
 /// Follows instance stays and keeps the completed crawls.
@@ -102,6 +115,9 @@ pub struct CrawlTracker {
     /// The label you are in now, if it is a stay being followed.
     inside: Option<String>,
     runs: Vec<CrawlRun>,
+    /// The place of the last "creating instance" line, until you enter it.
+    #[serde(default)]
+    creating: Option<String>,
 }
 
 impl CrawlTracker {
@@ -119,6 +135,17 @@ impl CrawlTracker {
             }
         }
         out
+    }
+
+    /// The crawl you are in now, done or not, if this is one. An open zone
+    /// is followed as a stay too (instances of it are made later) but is
+    /// not a crawl.
+    pub fn current(&self) -> Option<LiveCrawl> {
+        let s = self.inside.as_ref().and_then(|l| self.open.get(l))?;
+        (s.instanced || s.done).then(|| LiveCrawl {
+            run: s.run.clone(),
+            done: s.done,
+        })
     }
 
     /// One line. `level` is asked only when a crawl completes.
@@ -198,6 +225,7 @@ impl CrawlTracker {
                     for l in gone {
                         self.close(&l);
                     }
+                    self.creating = Some(name);
                 }
             }
         }
@@ -220,6 +248,11 @@ impl CrawlTracker {
         }
         self.open.retain(|_, s| at - s.seen < STALE_SECONDS);
         let z = Zone::parse(label);
+        let made = self
+            .creating
+            .as_ref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(&z.name));
+        let tiered = z.modifier.is_some();
         self.open.entry(label.to_string()).or_insert_with(|| Stay {
             run: CrawlRun {
                 zone: z.name,
@@ -234,9 +267,14 @@ impl CrawlTracker {
             },
             seen: at,
             done: false,
+            instanced: false,
         });
+        if made {
+            self.creating = None;
+        }
         if let Some(s) = self.open.get_mut(label) {
             s.seen = at;
+            s.instanced |= made || tiered;
         }
         self.inside = Some(label.to_string());
     }
@@ -417,6 +455,58 @@ mod tests {
         "[Thu Dec 17 08:19:34 2026] You have entered The City of Mist.",
         "[Thu Dec 17 08:20:00 2026] You looted a Mote of Major Potential from a skeleton's corpse and stored it in your currency",
     ];
+
+    /// The crawl you are in is followed as it goes: a tiered instance from
+    /// the first step in, a tier 0 one (the bare place name) only when its
+    /// instance was made; the open zone never.
+    #[test]
+    fn the_crawl_in_progress_is_followed_until_you_leave() {
+        let mut t = CrawlTracker::new();
+        feed(&mut t, &RUN[..3], 30);
+        let c = t.current().expect("in a tiered instance");
+        assert_eq!(
+            (c.run.difficulty, c.run.total_motes(), c.done),
+            (4, 1, false)
+        );
+        feed(&mut t, &RUN[3..4], 30);
+        assert_eq!(t.current(), None, "the open zone is no crawl");
+        feed(&mut t, &RUN[4..13], 30);
+        let c = t.current().expect("taking the reward");
+        assert!(c.done);
+        assert_eq!(
+            c.run.total_motes(),
+            5,
+            "the abandoned instance's mote is not"
+        );
+        feed(&mut t, &RUN[13..], 30);
+        assert_eq!(t.current(), None);
+
+        let mut t = CrawlTracker::new();
+        feed(
+            &mut t,
+            &[
+                "[Fri Dec 25 10:00:00 2026] You have entered The Plane of Sky.",
+                "[Fri Dec 25 10:00:05 2026] You have slain a sky guard!",
+            ],
+            30,
+        );
+        assert_eq!(t.current(), None, "the open Plane of Sky");
+        feed(
+            &mut t,
+            &[
+                "[Fri Dec 25 10:01:00 2026] Player Tharn creating instance The Plane of Sky 12.",
+                "[Fri Dec 25 10:01:20 2026] You have entered The Plane of Sky.",
+                "[Fri Dec 25 10:02:00 2026] You have slain a sky guard!",
+            ],
+            30,
+        );
+        let c = t.current().expect("a tier 0 instance");
+        assert_eq!(
+            (c.run.difficulty, c.run.kills),
+            (0, 1),
+            "the kill outside is not counted"
+        );
+    }
 
     #[test]
     fn the_reincarnation_dungeons_count_this_week_at_any_tier() {

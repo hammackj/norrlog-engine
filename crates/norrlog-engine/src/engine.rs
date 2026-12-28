@@ -222,6 +222,10 @@ pub struct Snapshot {
     /// is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class_panel: Option<norrlog_api::ClassPanel>,
+    /// The EverQuest Legends dungeon crawl you are in, with its totals so
+    /// far, until you leave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl: Option<norrlog_core::crawl::LiveCrawl>,
 }
 
 /// How many past fires ride along on each snapshot.

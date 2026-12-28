@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **The crawl in progress.** `CrawlTracker::current` gives the dungeon
+  crawl you are in, with its totals so far and whether it has completed,
+  as a `LiveCrawl`; the snapshot carries it as `crawl`. A tier 0 crawl,
+  whose zone name has no tier, counts once its "creating instance" line
+  is seen; the open zone never does.
+
 ## 0.6.4 (2026-12-27)
 
 - **A crawl run keeps what it gave.** `CrawlRun` now carries `kills`,
