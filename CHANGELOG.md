@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.5 (2026-12-29)
 
 - A raid reincarnation token wants three different raids of its era a
   week, not five: `RAID_REINCARNATION_GOAL`, and `reincarnation_goal`
