@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `reincarnation_steps` counts each reincarnation dungeon once a week,
+  at its first completion: the token wants five different dungeons, as
+  raids already counted five different raids.
 - `CrawlRun.rare_kills`: rare creatures killed in the run, by anyone
   (a crawl's completion asks for some); a rare is one your /con called
   so. It is part of the crawl stamp, so stored runs are written again.

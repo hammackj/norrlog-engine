@@ -415,20 +415,33 @@ pub fn reincarnation_dungeon(zone: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-/// This week's dungeon crawls toward the reincarnation token: each run in
-/// a reincarnation dungeon completed since `week_start`, any tier.
+/// This week's dungeon crawls toward the reincarnation token: each
+/// reincarnation dungeon crawled since `week_start`, once, at its first
+/// completion and that run's tier. The token wants different dungeons, so
+/// Fear twice is one.
 pub fn reincarnation_steps(
     runs: &[CrawlRun],
     week_start: i64,
 ) -> Vec<crate::lockout::ReincarnationStep> {
-    runs.iter()
-        .filter(|r| r.completed >= week_start)
-        .filter_map(|r| {
-            Some(crate::lockout::ReincarnationStep {
-                what: reincarnation_dungeon(&r.zone)?.to_string(),
-                difficulty: r.difficulty,
-                at: r.completed,
-            })
+    let mut first: BTreeMap<&'static str, &CrawlRun> = BTreeMap::new();
+    for r in runs.iter().filter(|r| r.completed >= week_start) {
+        if let Some(d) = reincarnation_dungeon(&r.zone) {
+            first
+                .entry(d)
+                .and_modify(|f| {
+                    if r.completed < f.completed {
+                        *f = r;
+                    }
+                })
+                .or_insert(r);
+        }
+    }
+    first
+        .into_iter()
+        .map(|(d, r)| crate::lockout::ReincarnationStep {
+            what: d.to_string(),
+            difficulty: r.difficulty,
+            at: r.completed,
         })
         .collect()
 }
@@ -669,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn the_reincarnation_dungeons_count_this_week_at_any_tier() {
+    fn each_reincarnation_dungeon_counts_once_this_week_at_any_tier() {
         let run = |zone: &str, difficulty: u8, completed: i64| CrawlRun {
             zone: zone.into(),
             label: zone.into(),
@@ -688,15 +701,20 @@ mod tests {
             run("The Plane of Hate", 4, 4_000),
             run("Befallen", 4, 5_000),
             run("Kedge Keep", 3, 100),
+            run("The Plane of Hate", 1, 6_000),
+            run("Nagafen's Lair", 2, 1_500),
         ];
         let r = crate::lockout::Reincarnation::new("dungeon", reincarnation_steps(&runs, 500));
         assert_eq!(
             (r.done, r.goal),
             (4, 5),
-            "Befallen does not count, last week's Kedge neither"
+            "Befallen does not count, last week's Kedge neither, a second \
+             Hate or Sol B neither"
         );
         let names: Vec<&str> = r.steps.iter().map(|s| s.what.as_str()).collect();
         assert_eq!(names, ["Guk", "Sol B", "Permafrost", "Hate"]);
+        let sol_b = &r.steps[1];
+        assert_eq!((sol_b.difficulty, sol_b.at), (2, 1_500), "its first run");
         assert_eq!(reincarnation_dungeon("The Plane of Fear"), Some("Fear"));
         assert_eq!(reincarnation_dungeon("The Hole"), Some("The Hole"));
         assert_eq!(

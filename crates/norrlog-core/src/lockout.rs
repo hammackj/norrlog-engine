@@ -282,9 +282,9 @@ pub fn reincarnation_token(kind: &str) -> &'static str {
     }
 }
 
-/// Completions a week, of one kind, for a reincarnation token: five dungeon
-/// crawls in the classic dungeons ([`crate::crawl::reincarnation_dungeon`]),
-/// or five raids of one era.
+/// Completions a week, of one kind, for a reincarnation token: crawls of
+/// five different classic dungeons ([`crate::crawl::reincarnation_dungeon`]),
+/// or five different raids of one era. A repeat does not count.
 pub const REINCARNATION_GOAL: u32 = 5;
 
 /// One kind's count toward a reincarnation token this week.
