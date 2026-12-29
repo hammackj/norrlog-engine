@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `CrawlRun.rare_kills`: rare creatures killed in the run, by anyone
+  (a crawl's completion asks for some); a rare is one your /con called
+  so. It is part of the crawl stamp, so stored runs are written again.
 - **The crawl in progress.** `CrawlTracker::current` gives the dungeon
   crawl you are in, with its totals so far and whether it has completed,
   as a `LiveCrawl`; the snapshot carries it as `crawl`. A tier 0 crawl,

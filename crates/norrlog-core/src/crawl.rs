@@ -82,6 +82,10 @@ pub struct CrawlRun {
     /// Items looted in it other than motes, counting stacks.
     #[serde(default)]
     pub items: u64,
+    /// Rare creatures killed in it, by anyone: a crawl's completion asks
+    /// for some. A rare is one your /con called so.
+    #[serde(default)]
+    pub rare_kills: u32,
 }
 
 impl CrawlRun {
@@ -297,6 +301,14 @@ impl CrawlTracker {
     }
 
     /// The stay you are in now.
+    /// A rare creature died: counted to the stay you are in.
+    pub fn on_rare_kill(&mut self, at: i64) {
+        if let Some(s) = self.stay() {
+            s.run.rare_kills += 1;
+            s.seen = at;
+        }
+    }
+
     fn stay(&mut self) -> Option<&mut Stay> {
         self.inside.as_ref().and_then(|l| self.open.get_mut(l))
     }

@@ -260,3 +260,23 @@ fn a_rare_killed_in_your_instance_is_timed_on_the_snapshot() {
     );
     assert!(e.snapshot(5).rare_timers.is_empty(), "not shown outside");
 }
+
+/// A crawl run counts the rares killed in it, yours or not, and only rares.
+#[test]
+fn a_crawl_run_counts_its_rare_kills() {
+    let mut e = engine();
+    feed(
+        &mut e,
+        &[
+            "[Mon Dec 28 10:00:00 2026] You have entered Karnor's Castle - Solo (Difficulty 2).",
+            "[Mon Dec 28 10:00:05 2026] A drolvarg captain - a rare creature - scowls at you, ready to attack -- looks kind of dangerous. (Lvl: 52)",
+            "[Mon Dec 28 10:00:20 2026] You have slain a drolvarg captain!",
+            "[Mon Dec 28 10:00:40 2026] You have slain a drolvarg warrior!",
+            "[Mon Dec 28 10:01:00 2026] A drolvarg captain has been slain by Ossk!",
+            "[Mon Dec 28 10:05:00 2026] You have completed the Dungeon Crawl and earned reward loot!",
+        ],
+    );
+    let runs = e.crawl_runs();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!((runs[0].kills, runs[0].rare_kills), (2, 2));
+}

@@ -140,6 +140,9 @@ impl Engine {
             .considers
             .get(&norrlog_core::bestiary::consider_key(name))
             .is_some_and(|c| c.1);
+        if rare {
+            self.crawls.on_rare_kill(entry.timestamp);
+        }
         if let (true, Some(zone)) = (rare, self.tracker.current_zone()) {
             let zone = zone.to_string();
             self.rare_timers.on_kill(entry.timestamp, &zone, name);
