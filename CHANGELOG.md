@@ -2,9 +2,12 @@
 
 ## Unreleased
 
+- A raid reincarnation token wants three different raids of its era a
+  week, not five: `RAID_REINCARNATION_GOAL`, and `reincarnation_goal`
+  gives each kind's.
 - `reincarnation_steps` counts each reincarnation dungeon once a week,
   at its first completion: the token wants five different dungeons, as
-  raids already counted five different raids.
+  raids already counted different raids.
 - `CrawlRun.rare_kills`: rare creatures killed in the run, by anyone
   (a crawl's completion asks for some); a rare is one your /con called
   so. It is part of the crawl stamp, so stored runs are written again.

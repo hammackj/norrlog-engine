@@ -248,7 +248,7 @@ pub struct LockoutReport {
     pub reincarnation: Vec<Reincarnation>,
 }
 
-/// What a week's [`REINCARNATION_GOAL`] raids earn, and, as far as is known,
+/// What a week's [`RAID_REINCARNATION_GOAL`] raids earn, and, as far as is known,
 /// the name of the task that counts them.
 pub const REINCARNATION_TOKEN: &str = "Void-Touched Reincarnation Token";
 
@@ -282,10 +282,23 @@ pub fn reincarnation_token(kind: &str) -> &'static str {
     }
 }
 
-/// Completions a week, of one kind, for a reincarnation token: crawls of
-/// five different classic dungeons ([`crate::crawl::reincarnation_dungeon`]),
-/// or five different raids of one era. A repeat does not count.
+/// Crawls a week for the dungeon reincarnation token: of five different
+/// classic dungeons ([`crate::crawl::reincarnation_dungeon`]). A repeat
+/// does not count.
 pub const REINCARNATION_GOAL: u32 = 5;
+
+/// Raids a week for an era's reincarnation token: three different raids
+/// of that era. A repeat does not count.
+pub const RAID_REINCARNATION_GOAL: u32 = 3;
+
+/// How many completions a kind of [`Reincarnation`] wants a week.
+pub fn reincarnation_goal(kind: &str) -> u32 {
+    if kind == "dungeon" {
+        REINCARNATION_GOAL
+    } else {
+        RAID_REINCARNATION_GOAL
+    }
+}
 
 /// One kind's count toward a reincarnation token this week.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,7 +339,7 @@ impl Reincarnation {
     pub fn new(kind: &str, steps: Vec<ReincarnationStep>) -> Reincarnation {
         let mut r = Reincarnation {
             kind: kind.to_string(),
-            goal: REINCARNATION_GOAL,
+            goal: reincarnation_goal(kind),
             token: reincarnation_token(kind).to_string(),
             ..Default::default()
         };
@@ -1670,7 +1683,7 @@ mod tests {
             .find(|x| x.kind == "classic")
             .unwrap();
         let kunark = r.reincarnation.iter().find(|x| x.kind == "kunark").unwrap();
-        assert_eq!((classic.done, classic.goal), (1, REINCARNATION_GOAL));
+        assert_eq!((classic.done, classic.goal), (1, 3));
         assert_eq!(
             (classic.steps[0].difficulty, classic.steps[0].at),
             (4, TUE_RESET + 100)
