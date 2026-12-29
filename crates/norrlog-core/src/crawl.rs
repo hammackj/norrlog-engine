@@ -130,7 +130,7 @@ pub struct CrawlTracker {
     /// The place of the last "creating instance" line, until you enter it.
     #[serde(default)]
     creating: Option<String>,
-    /// Your name, for the client's "<name> has been removed from <place>."
+    /// Your name, for the client's "`<name> has been removed from <place>.`"
     /// A groupmate's removal leaves the instance to you.
     #[serde(skip)]
     you: String,
