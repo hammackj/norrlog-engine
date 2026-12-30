@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Chardok Royals**, a Kunark raid on the lockout grid: ``Prince Selrach
+  Di`Zok``, Overking Bathezid and ``Queen Velazul Di`Zok``, which the
+  `Fragment of the Void - Chardok Royals - Weekly` task counts as one.
+
 ## 0.6.5 (2026-12-29)
 
 - A raid reincarnation token wants three different raids of its era a

@@ -103,6 +103,21 @@ pub const TRACKED_BOSSES: &[(&str, &[&str])] = &[
             "phara dar",
         ],
     ),
+    // Chardok's three royals, which the fragment task names as one raid:
+    // on 2026-12-30 Prince Selrach Di`Zok, Overking Bathezid and Queen
+    // Velazul Di`Zok each updated `Fragment of the Void - Chardok Royals -
+    // Weekly` the second they fell. The log spells Di`Zok with a backtick.
+    (
+        "Chardok Royals",
+        &[
+            "chardok royals",
+            "prince selrach di`zok",
+            "prince selrach di'zok",
+            "overking bathezid",
+            "queen velazul di`zok",
+            "queen velazul di'zok",
+        ],
+    ),
     // Karnor's Castle's named: `Fragment of the Void - Drusella Sathir -
     // Weekly` updated on her kill on 2026-12-17.
     ("Drusella Sathir", &["drusella sathir"]),
@@ -125,6 +140,7 @@ pub const KUNARK_RAIDS: &[&str] = &[
     "Guardians of the Peak",
     "Veeshan's Guardians",
     "Drusella Sathir",
+    "Chardok Royals",
 ];
 
 /// Whether a tracked raid is one of Kunark's.
@@ -1503,6 +1519,20 @@ mod tests {
             Some("Guardians of the Peak")
         );
         assert_eq!(canonical_boss("Gorenaire"), Some("Guardians of the Peak"));
+
+        // Chardok's royals are one raid, the task's row.
+        assert_eq!(
+            fragment_task_boss("Fragment of the Void - Chardok Royals - Weekly").as_deref(),
+            Some("Chardok Royals")
+        );
+        for royal in [
+            "Prince Selrach Di`Zok",
+            "Overking Bathezid",
+            "Queen Velazul Di`Zok",
+        ] {
+            assert_eq!(canonical_boss(royal), Some("Chardok Royals"), "{royal}");
+            assert!(is_kunark(canonical_boss(royal).unwrap()));
+        }
 
         // An untracked Kunark raid is still named as the task writes it.
         t.on_task_updated(at + DAY, "Fragment of the Void - Venril Sathir - Weekly");
