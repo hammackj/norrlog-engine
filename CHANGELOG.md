@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.6 (2026-12-31)
 
 - **Chardok Royals**, a Kunark raid on the lockout grid: ``Prince Selrach
   Di`Zok``, Overking Bathezid and ``Queen Velazul Di`Zok``, which the
