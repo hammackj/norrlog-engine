@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.7 (2027-01-01)
 
 - `achievements`: reads the client's `/outputfile achievements` dump,
   merges an alias's dump by the larger count, and lists the slayer
