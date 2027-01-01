@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `achievements`: reads the client's `/outputfile achievements` dump,
+  merges an alias's dump by the larger count, and lists the slayer
+  achievements closest to done first with what is left (`slayer`).
+  `norrlog-api` has `SlayerReply` for `GET /api/slayer`.
+
 ## 0.6.6 (2026-12-31)
 
 - **Chardok Royals**, a Kunark raid on the lockout grid: ``Prince Selrach

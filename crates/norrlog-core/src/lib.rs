@@ -25,6 +25,7 @@
 //! assert!(matches!(entry.event, Event::Damage { .. }));
 //! ```
 
+pub mod achievements;
 pub mod alert;
 pub mod bestiary;
 pub mod class;

@@ -469,6 +469,25 @@ pub struct SkyInventory {
     pub added: u32,
 }
 
+pub use norrlog_core::achievements::{Objective, SlayerEntry};
+
+/// `GET /api/slayer`: the slayer achievements of the followed character,
+/// from its achievements dumps, closest to done first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlayerReply {
+    /// The dumps read, newest first: one per name of the character.
+    pub files: Vec<DumpFile>,
+    pub entries: Vec<SlayerEntry>,
+}
+
+/// One dump file a reply read.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DumpFile {
+    pub file: String,
+    /// Seconds since it was written, by this machine's clock.
+    pub age_seconds: Option<u64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
